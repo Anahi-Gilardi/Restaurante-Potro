@@ -18,6 +18,20 @@ export interface ComandaPrintParams {
 export function printComandaThermalTicket(params: ComandaPrintParams): void {
   if (typeof window === 'undefined') return;
 
+  let is58 = true;
+  try {
+    const raw = localStorage.getItem('el_patron_printer_config');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.paperWidth === '80mm') {
+        is58 = false;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  const printableWidth = is58 ? '48mm' : '72mm';
+
   const dateStr = new Date().toLocaleString('es-AR', {
     day: '2-digit',
     month: '2-digit',
@@ -61,14 +75,26 @@ export function printComandaThermalTicket(params: ComandaPrintParams): void {
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
           }
+          html, body {
+            width: 100%;
+            margin: 0;
+            padding: 0;
+            background: #fff;
+            color: #000;
+          }
           body {
             font-family: 'Courier New', Courier, monospace;
             font-weight: 900;
-            width: 78mm;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-start;
+          }
+          .comanda-sheet {
+            width: 100%;
+            max-width: ${printableWidth};
             margin: 0 auto;
-            padding: 10px 8px;
-            color: #000;
-            background: #fff;
+            padding: 2mm 1.5mm;
           }
           .header { text-align: center; border-bottom: 2px dashed #000; padding-bottom: 8px; margin-bottom: 8px; }
           .title { font-size: 18px; font-weight: 900; letter-spacing: 1px; }
@@ -81,6 +107,7 @@ export function printComandaThermalTicket(params: ComandaPrintParams): void {
         </style>
       </head>
       <body>
+        <div class="comanda-sheet">
         <div class="header">
           <div class="title">*** COMANDA DE COCINA ***</div>
           <div class="mesa-badge">${params.mesa.toUpperCase()}</div>
@@ -107,6 +134,7 @@ export function printComandaThermalTicket(params: ComandaPrintParams): void {
 
         <div class="footer">
           >>> TICKET ENVIADO A TIQUETERA <<<
+        </div>
         </div>
 
         <script>

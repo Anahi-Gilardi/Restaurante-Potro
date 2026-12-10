@@ -231,4 +231,52 @@ test('generateSingleTicketEscPos formatea correctamente una Factura C ARCA para 
   assert.match(esc, /www\.afip\.gob\.ar\/fe\/qr\//);
 });
 
+test('generateSingleTicketEscPos mantiene centrado horizontal y respeta el ancho máximo en líneas FONT_DOUBLE_SIZE (58mm y 80mm)', () => {
+  for (const paperWidth of ['58mm', '80mm'] as const) {
+    const charWidth = paperWidth === '80mm' ? 42 : 32;
+    const doubleCharWidth = Math.floor(charWidth / 2);
+    const config: PrinterConfig = {
+      printerName: 'POS58 Printer',
+      paperWidth,
+      autoCut: true,
+      openDrawer: false,
+      copies: 1
+    };
+
+    const esc = printerService.generateSingleTicketEscPos(
+      { ...sampleTicket, total: 1250000 },
+      config,
+      'cliente',
+      false
+    );
+
+    assert.match(esc, /\[ESC\/POS: ALIGN CENTER\]/);
+    assert.doesNotMatch(esc, /\[ESC\/POS: ALIGN LEFT\]/, 'No debe desalinear el bloque a la izquierda');
+    assert.match(esc, /TOTAL:/);
+
+    const lines = esc.split('\n');
+    let isDoubleSize = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed === '[ESC/POS: TEXT FONT_DOUBLE_SIZE]') {
+        isDoubleSize = true;
+        continue;
+      }
+      if (trimmed === '[ESC/POS: TEXT FONT_NORMAL]') {
+        isDoubleSize = false;
+        continue;
+      }
+      if (trimmed.startsWith('[ESC/POS:') || trimmed.length === 0) {
+        continue;
+      }
+      if (isDoubleSize) {
+        assert.ok(
+          line.length <= doubleCharWidth,
+          `Línea doble ancho "${line}" (${line.length} chars) excede ${doubleCharWidth} columnas en ${paperWidth}`
+        );
+      }
+    }
+  }
+});
+
 

@@ -645,12 +645,12 @@ export const pdfService = {
 
   generateThermalTicket(data: TicketData, logo: string | null): jsPDF {
     const rawConfig = typeof window !== 'undefined' ? localStorage.getItem('el_patron_printer_config') : null;
-    let is58 = false;
+    let is58 = true;
     if (rawConfig) {
       try {
         const parsed = JSON.parse(rawConfig);
-        if (parsed.paperWidth === '58mm') {
-          is58 = true;
+        if (parsed.paperWidth === '80mm') {
+          is58 = false;
         }
       } catch (e) {
         // ignore
@@ -722,13 +722,13 @@ export const pdfService = {
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.text(`TICKET Nº: ${data.nroComprobante}`, margin, y);
+    doc.text(`TICKET Nº: ${data.nroComprobante}`, centerAlignX, y, { align: 'center' });
     y += 4;
     
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(...BRAND.muted);
-    doc.text(`Fecha: ${data.fechaHora}`, margin, y);
+    doc.text(`Fecha: ${data.fechaHora}`, centerAlignX, y, { align: 'center' });
     y += 4;
     doc.text(`Mesa: ${data.mesa.toUpperCase()}`, margin, y);
     doc.text(`Mozo: ${data.mozo}`, rightAlignX, y, { align: 'right' });
@@ -825,9 +825,11 @@ export const pdfService = {
     y += 2;
     line();
 
-    center(data.mensajePie || 'Gracias por su visita.', 7);
+    if (data.mensajePie && data.mensajePie.toLowerCase() !== 'gracias por su visita.') {
+      center(data.mensajePie, 7);
+    }
     center('El Patron Restaurante', 7.5, true);
-    center('Gracias por su visita.', 6.2);
+    center('¡Muchas gracias por su visita!', 6.5);
 
     return doc;
   },

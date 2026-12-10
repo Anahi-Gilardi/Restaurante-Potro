@@ -27,6 +27,96 @@ interface StockModuleProps {
 }
 
 type StockStatusFilter = 'todos' | 'ok' | 'bajo' | 'agotado';
+type BeverageGroupFilter = 'todas' | 'bodega' | 'alcohol' | 'sin_alcohol';
+
+const BEVERAGE_CATEGORY_OPTIONS = [
+  { value: 'Bodega y Vinos', label: 'Bodega y Vinos (General)' },
+  { value: 'Vinos Tintos', label: 'Vinos Tintos' },
+  { value: 'Vinos Blancos y Rosados', label: 'Vinos Blancos y Rosados' },
+  { value: 'Espumantes', label: 'Espumantes y Champagnes' },
+  { value: 'Cervezas', label: 'Cervezas' },
+  { value: 'Tragos y Coctelería', label: 'Tragos y Coctelería' },
+  { value: 'Destilados', label: 'Destilados y Aperitivos' },
+  { value: 'Bebidas con Alcohol', label: 'Bebidas con Alcohol (Otras)' },
+  { value: 'Bebidas sin alcohol', label: 'Bebidas sin alcohol (Gaseosas y Aguas)' },
+] as const;
+
+const resolveCanonicalBeverageCategory = (rawCat?: string): string => {
+  const norm = (rawCat || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (norm.includes('tinto')) return 'Vinos Tintos';
+  if (norm.includes('blanco') || norm.includes('rosado') || norm.includes('rose')) return 'Vinos Blancos y Rosados';
+  if (norm.includes('espumante') || norm.includes('champagne')) return 'Espumantes';
+  if (norm.includes('cerveza')) return 'Cervezas';
+  if (norm.includes('destilado')) return 'Destilados';
+  if (norm.includes('trago') || norm.includes('coctel')) return 'Tragos y Coctelería';
+  if (norm.includes('bodega') || norm.includes('vino')) return 'Bodega y Vinos';
+  if (norm.includes('con alcohol') || (norm.includes('alcohol') && !norm.includes('sin'))) return 'Bebidas con Alcohol';
+  if (norm.includes('sin alcohol') || norm.includes('bebida') || norm.includes('gaseosa') || norm.includes('agua')) return 'Bebidas sin alcohol';
+  return rawCat?.trim() || 'Bodega y Vinos';
+};
+
+const inferBeverageTipo = (categoria?: string): 'vino' | 'bebida' => {
+  const norm = (categoria || '').toLowerCase();
+  if (norm.includes('bodega') || norm.includes('vino') || norm.includes('espumante')) {
+    return 'vino';
+  }
+  return 'bebida';
+};
+
+const defaultSubcategoriaForCategory = (categoria: string): string => {
+  switch (categoria) {
+    case 'Vinos Tintos':
+    case 'Bodega y Vinos':
+      return 'Vinos tintos';
+    case 'Vinos Blancos y Rosados':
+      return 'Vinos blancos y rosados';
+    case 'Espumantes':
+      return 'Espumantes';
+    case 'Cervezas':
+      return 'Cervezas';
+    case 'Tragos y Coctelería':
+      return 'Tragos';
+    case 'Destilados':
+      return 'Destilados';
+    case 'Bebidas con Alcohol':
+      return 'Con alcohol';
+    case 'Bebidas sin alcohol':
+      return 'Sin alcohol';
+    default:
+      return '';
+  }
+};
+
+const classifyBeverageGroup = (p: ProductoMenu): Exclude<BeverageGroupFilter, 'todas'> => {
+  const cat = (p.categoria || '').toLowerCase();
+  const sub = (p.subcategoria || '').toLowerCase();
+  if (
+    cat.includes('sin alcohol') ||
+    sub.includes('sin alcohol') ||
+    sub.includes('gaseosa') ||
+    sub.includes('agua') ||
+    sub.includes('saborizada')
+  ) {
+    return 'sin_alcohol';
+  }
+  if (
+    p.tipo === 'vino' ||
+    cat.includes('bodega') ||
+    cat.includes('vino') ||
+    cat.includes('espumante') ||
+    sub.includes('vino') ||
+    sub.includes('espumante') ||
+    sub.includes('champagne')
+  ) {
+    return 'bodega';
+  }
+  return 'alcohol';
+};
 
 export default function StockModule({
   productosMenu,
@@ -38,6 +128,7 @@ export default function StockModule({
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<StockStatusFilter>('todos');
+  const [groupFilter, setGroupFilter] = useState<BeverageGroupFilter>('todas');
 
   // Modals state
   const [editingProduct, setEditingProduct] = useState<ProductoMenu | null>(null);
@@ -57,7 +148,7 @@ export default function StockModule({
   // New product form initial state
   const [newForm, setNewForm] = useState<Partial<ProductoMenu>>({
     nombre: '',
-    categoria: 'Bodega',
+    categoria: 'Bodega y Vinos',
     subcategoria: 'Vinos tintos',
     precio_venta: 0,
     stock_actual: 6,
@@ -76,8 +167,11 @@ export default function StockModule({
   };
 
   const handleOpenEdit = (item: ProductoMenu) => {
+    const canonicalCat = resolveCanonicalBeverageCategory(item.categoria);
     setEditingProduct({
       ...item,
+      categoria: canonicalCat,
+      tipo: inferBeverageTipo(canonicalCat),
       unidad_medida: item.unidad_medida ?? ''
     });
     setEditNumericInputs({
@@ -90,7 +184,7 @@ export default function StockModule({
   const handleOpenCreateNew = () => {
     setNewForm({
       nombre: '',
-      categoria: 'Bodega',
+      categoria: 'Bodega y Vinos',
       subcategoria: 'Vinos tintos',
       precio_venta: 0,
       stock_actual: 6,
@@ -121,25 +215,31 @@ export default function StockModule({
       );
   }, [productosMenu]);
 
-  // Status counts across all beverages
+  // Status counts across all beverages (mutually exclusive: ok + bajo + agotado === total)
   const categoryCounts = useMemo(() => {
     const total = allBeverages.length;
-    const ok = allBeverages.filter(p => (p.stock_actual ?? 0) > 0).length;
+    const ok = allBeverages.filter(p => (p.stock_actual ?? 0) > (p.stock_minimo ?? 2)).length;
     const bajo = allBeverages.filter(p => (p.stock_actual ?? 0) > 0 && (p.stock_actual ?? 0) <= (p.stock_minimo ?? 2)).length;
     const agotado = allBeverages.filter(p => (p.stock_actual ?? 0) <= 0).length;
-    return { total, ok, bajo, agotado };
+    const bodega = allBeverages.filter(p => classifyBeverageGroup(p) === 'bodega').length;
+    const alcohol = allBeverages.filter(p => classifyBeverageGroup(p) === 'alcohol').length;
+    const sinAlcohol = allBeverages.filter(p => classifyBeverageGroup(p) === 'sin_alcohol').length;
+    return { total, ok, bajo, agotado, bodega, alcohol, sinAlcohol };
   }, [allBeverages]);
 
   // Apply filters
   const filteredBeverages = useMemo(() => {
     return allBeverages.filter(item => {
+      // Category group filter
+      if (groupFilter !== 'todas' && classifyBeverageGroup(item) !== groupFilter) return false;
+
       // Stock status filter
       const currentStock = item.stock_actual ?? 0;
       const minStock = item.stock_minimo ?? 2;
 
       if (statusFilter === 'agotado' && currentStock > 0) return false;
       if (statusFilter === 'bajo' && (currentStock <= 0 || currentStock > minStock)) return false;
-      if (statusFilter === 'ok' && currentStock <= 0) return false;
+      if (statusFilter === 'ok' && currentStock <= minStock) return false;
 
       // Text search
       if (searchTerm.trim()) {
@@ -153,7 +253,7 @@ export default function StockModule({
 
       return true;
     });
-  }, [allBeverages, statusFilter, searchTerm]);
+  }, [allBeverages, groupFilter, statusFilter, searchTerm]);
 
   // Quick stock adjustment (+1, -1, +6, +12)
   const handleQuickAdjust = async (product: ProductoMenu, delta: number) => {
@@ -197,9 +297,12 @@ export default function StockModule({
     const parsedStockMinimo = editNumericInputs.stock_minimo === '' ? 0 : Number(editNumericInputs.stock_minimo);
     const parsedPrecioVenta = editNumericInputs.precio_venta === '' ? 0 : Number(editNumericInputs.precio_venta);
 
+    const resolvedCat = resolveCanonicalBeverageCategory(editingProduct.categoria);
     const updated: ProductoMenu = {
       ...editingProduct,
       nombre: (editingProduct.nombre || '').trim() || originalProduct.nombre,
+      categoria: resolvedCat,
+      tipo: inferBeverageTipo(resolvedCat),
       unidad_medida: (editingProduct.unidad_medida ?? '').trim(),
       stock_actual: Number.isFinite(parsedStockActual) ? parsedStockActual : 0,
       stock_minimo: Number.isFinite(parsedStockMinimo) ? parsedStockMinimo : 0,
@@ -263,21 +366,28 @@ export default function StockModule({
     const parsedStockMinimo = newNumericInputs.stock_minimo === '' ? 2 : Number(newNumericInputs.stock_minimo);
     const parsedPrecioVenta = newNumericInputs.precio_venta === '' ? 0 : Number(newNumericInputs.precio_venta);
 
+    const resolvedCat = resolveCanonicalBeverageCategory(newForm.categoria || 'Bodega y Vinos');
+    const resolvedTipo = inferBeverageTipo(resolvedCat);
+    const resolvedSub = (newForm.subcategoria || '').trim() || defaultSubcategoriaForCategory(resolvedCat);
+    const defaultImg = resolvedTipo === 'vino'
+      ? 'https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&q=80'
+      : '/logo-el-patron.jpeg?v=5';
+
     const newProd: ProductoMenu = {
       id_producto: `prod_beb_${cleanSlug}_${Date.now().toString().slice(-4)}`,
       nombre: newForm.nombre.trim(),
-      descripcion: newForm.descripcion || `${newForm.subcategoria || ''}. Control de stock en góndola.`,
+      descripcion: newForm.descripcion || `${resolvedSub || resolvedCat}. Control de stock en góndola.`,
       precio_venta: Number.isFinite(parsedPrecioVenta) ? parsedPrecioVenta : 0,
-      categoria: newForm.categoria || 'Bodega',
-      subcategoria: newForm.subcategoria || 'Vinos tintos',
+      categoria: resolvedCat,
+      subcategoria: resolvedSub,
       stock_actual: Number.isFinite(parsedStockActual) ? parsedStockActual : 0,
       stock_minimo: Number.isFinite(parsedStockMinimo) ? parsedStockMinimo : 2,
       unidad_medida: (newForm.unidad_medida ?? '').trim(),
-      tipo: newForm.tipo || 'vino',
+      tipo: resolvedTipo,
       controla_stock: true,
       activo: true,
       requiere_cocina: false,
-      imagen: newForm.imagen || 'https://images.unsplash.com/photo-1510812431401-41d2bd2722f3?w=400&q=80'
+      imagen: newForm.imagen || defaultImg
     };
 
     onProductosChange(prev => [newProd, ...prev]);
@@ -345,11 +455,11 @@ export default function StockModule({
           )}
         </div>
 
-        {/* Status Filter Chips with category counts */}
+        {/* Status Filter Chips with mutually exclusive counts */}
         <div className="flex items-center gap-1.5 overflow-x-auto">
           {[
             { id: 'todos', label: `Todos (${categoryCounts.total})` },
-            { id: 'ok', label: `🟢 En Stock (${categoryCounts.ok})` },
+            { id: 'ok', label: `🟢 Stock OK (${categoryCounts.ok})` },
             { id: 'bajo', label: `🟡 Stock Bajo (${categoryCounts.bajo})` },
             { id: 'agotado', label: `🔴 Agotados (${categoryCounts.agotado})` }
           ].map(chip => (
@@ -368,17 +478,43 @@ export default function StockModule({
         </div>
       </div>
 
-      {/* Helpful banner if a status filter is hiding beverages */}
-      {statusFilter !== 'todos' && categoryCounts.total > filteredBeverages.length && (
+      {/* Category Group Filter Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+        {[
+          { id: 'todas', label: `Todas las Bebidas (${categoryCounts.total})` },
+          { id: 'bodega', label: `🍷 Bodega y Vinos (${categoryCounts.bodega})` },
+          { id: 'alcohol', label: `🍺 Cervezas, Tragos y Destilados (${categoryCounts.alcohol})` },
+          { id: 'sin_alcohol', label: `🥤 Gaseosas y Sin Alcohol (${categoryCounts.sinAlcohol})` }
+        ].map(tab => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setGroupFilter(tab.id as BeverageGroupFilter)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
+              groupFilter === tab.id
+                ? 'bg-[#8C6239] text-white shadow-sm'
+                : 'bg-white dark:bg-[#1E130C] text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-800 hover:border-[#8C6239]/50'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Helpful banner if a status or category filter is hiding beverages */}
+      {(statusFilter !== 'todos' || groupFilter !== 'todas') && categoryCounts.total > filteredBeverages.length && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-2xl px-4 py-2.5 flex items-center justify-between text-xs text-amber-900 dark:text-amber-200 animate-fadeIn">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>
-              Mostrando {filteredBeverages.length} de {categoryCounts.total} bebidas. Hay {categoryCounts.total - filteredBeverages.length} bebida(s) no mostradas por el filtro activo ({statusFilter === 'ok' ? 'En Stock' : statusFilter === 'bajo' ? 'Stock Bajo' : 'Agotados'}).
+              Mostrando {filteredBeverages.length} de {categoryCounts.total} bebidas según los filtros seleccionados.
             </span>
           </div>
           <button 
-            onClick={() => setStatusFilter('todos')} 
+            onClick={() => {
+              setStatusFilter('todos');
+              setGroupFilter('todas');
+            }} 
             className="ml-3 px-3 py-1 bg-[#8C6239] text-white hover:bg-[#624A3E] rounded-lg font-bold cursor-pointer shrink-0 transition-colors shadow-sm"
           >
             Ver todas ({categoryCounts.total})
@@ -580,12 +716,22 @@ export default function StockModule({
                   <label className="text-[11px] font-black uppercase text-stone-500 block mb-1">Categoría</label>
                   <select
                     value={editingProduct.categoria}
-                    onChange={e => setEditingProduct({ ...editingProduct, categoria: e.target.value })}
+                    onChange={e => {
+                      const nextCat = e.target.value;
+                      setEditingProduct({
+                        ...editingProduct,
+                        categoria: nextCat,
+                        tipo: inferBeverageTipo(nextCat)
+                      });
+                    }}
                     className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-750 rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100"
                   >
-                    <option value="Bodega">Bodega</option>
-                    <option value="Bebidas con Alcohol">Bebidas con Alcohol</option>
-                    <option value="Bebidas sin Alcohol">Bebidas sin Alcohol</option>
+                    {!BEVERAGE_CATEGORY_OPTIONS.some(opt => opt.value === editingProduct.categoria) && editingProduct.categoria && (
+                      <option value={editingProduct.categoria}>{editingProduct.categoria}</option>
+                    )}
+                    {BEVERAGE_CATEGORY_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -724,13 +870,23 @@ export default function StockModule({
                 <div>
                   <label className="text-[11px] font-black uppercase text-stone-500 block mb-1">Categoría</label>
                   <select
-                    value={newForm.categoria || 'Bodega'}
-                    onChange={e => setNewForm({ ...newForm, categoria: e.target.value })}
+                    value={newForm.categoria || 'Bodega y Vinos'}
+                    onChange={e => {
+                      const nextCat = e.target.value;
+                      const prevDefaultSub = defaultSubcategoriaForCategory(newForm.categoria || 'Bodega y Vinos');
+                      const shouldReplaceSub = !newForm.subcategoria || newForm.subcategoria === prevDefaultSub;
+                      setNewForm({
+                        ...newForm,
+                        categoria: nextCat,
+                        tipo: inferBeverageTipo(nextCat),
+                        subcategoria: shouldReplaceSub ? defaultSubcategoriaForCategory(nextCat) : newForm.subcategoria
+                      });
+                    }}
                     className="w-full px-3 py-2 bg-stone-50 dark:bg-stone-900 border border-stone-200 dark:border-stone-750 rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100"
                   >
-                    <option value="Bodega">Bodega (Vinos & Espumantes)</option>
-                    <option value="Bebidas con Alcohol">Bebidas con Alcohol (Cervezas & Tragos)</option>
-                    <option value="Bebidas sin Alcohol">Bebidas sin Alcohol (Gaseosas & Aguas)</option>
+                    {BEVERAGE_CATEGORY_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
                   </select>
                 </div>
                 <div>

@@ -1208,11 +1208,22 @@ export default function MozoTerminal({
 
   // Helper: evaluate if adding 1 unit of a product breaches current stock
   const evaluateStockAdd = (productoId: string): { allowed: boolean; warning?: string; isCritical: boolean } => {
-    if (permitirVentaSinStock) {
-      return { allowed: true, isCritical: false };
-    }
     const prodObj = productosMenu.find(p => p.id_producto === productoId);
     const nextQtyForProd = (cart[productoId] || 0) + 1;
+
+    if (permitirVentaSinStock) {
+      if (prodObj && (prodObj.controla_stock || isBeverageProduct(prodObj))) {
+        const currentStock = Number(prodObj.stock_actual ?? 0);
+        if (nextQtyForProd === Math.max(1, currentStock + 1)) {
+          return {
+            allowed: true,
+            isCritical: false,
+            warning: `Atención: "${prodObj.nombre}" figura con ${currentStock} uds. en Stock de Bebidas. Se agregó igualmente a la comanda.`
+          };
+        }
+      }
+      return { allowed: true, isCritical: false };
+    }
 
     if (prodObj && (prodObj.controla_stock || isBeverageProduct(prodObj)) && prodObj.stock_actual !== undefined) {
       if (prodObj.stock_actual < nextQtyForProd) {
@@ -1292,8 +1303,12 @@ export default function MozoTerminal({
     }
     const evalResult = evaluateStockAdd(productoId);
     if (!evalResult.allowed) {
+      if (evalResult.warning) toast.error(evalResult.warning);
       addLog('alerta_stock', `Cancelado intento de pedido: ${evalResult.warning}`);
       return;
+    }
+    if (evalResult.warning) {
+      toast.warning(evalResult.warning);
     }
     
     setCart(prev => ({

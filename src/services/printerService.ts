@@ -121,7 +121,6 @@ async function generateFiscalThermalHtml(data: TicketData, config: PrinterConfig
   try {
     const is58 = config.paperWidth === '58mm';
     const printableWidth = is58 ? '48mm' : '72mm';
-    const pageWidth = is58 ? '58mm' : '80mm';
 
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
@@ -144,18 +143,18 @@ async function generateFiscalThermalHtml(data: TicketData, config: PrinterConfig
       return `
         <div style="margin-bottom: 3px;">
           <div style="font-weight: bold; word-break: break-word;">${it.descripcion}</div>
-          <div style="display: flex; justify-content: space-between; font-size: 10px; color: #222;">
+          <div class="row" style="font-size: 10px; color: #222;">
             <span>&nbsp;&nbsp;${it.cantidad} x $${Math.round(unit).toLocaleString('es-AR')}</span>
-            <span style="font-weight: bold;">$${Math.round(it.subtotal).toLocaleString('es-AR')}</span>
+            <span class="amount">$${Math.round(it.subtotal).toLocaleString('es-AR')}</span>
           </div>
         </div>
       `;
     }).join('');
 
     const pagosHtml = data.metodosPago.map(mp => `
-      <div style="display: flex; justify-content: space-between; font-size: 10px;">
+      <div class="row" style="font-size: 10px;">
         <span>${mp.metodo.toUpperCase()}:</span>
-        <span>$${Math.round(mp.monto).toLocaleString('es-AR')}</span>
+        <span class="amount">$${Math.round(mp.monto).toLocaleString('es-AR')}</span>
       </div>
     `).join('');
 
@@ -182,9 +181,9 @@ async function generateFiscalThermalHtml(data: TicketData, config: PrinterConfig
     const renderFiscalTicketBody = (copyType: 'cliente' | 'dueno' | 'standard') => {
       let copyBadge = '';
       if (copyType === 'cliente') {
-        copyBadge = '<div class="subtitle bold" style="font-size: 10px; margin: 3px 0; border: 1px dashed #000; padding: 2px 0;">*** ORIGINAL - CLIENTE ***</div>';
+        copyBadge = '<div class="center subtitle bold" style="font-size: 10px; margin: 3px 0; border: 1px dashed #000; padding: 2px 0;">*** ORIGINAL - CLIENTE ***</div>';
       } else if (copyType === 'dueno') {
-        copyBadge = '<div class="subtitle bold" style="font-size: 10px; margin: 3px 0; border: 1px dashed #000; padding: 2px 0; background: #eee;">*** DUPLICADO - CONTROL DUEÑO ***</div>';
+        copyBadge = '<div class="center subtitle bold" style="font-size: 10px; margin: 3px 0; border: 1px dashed #000; padding: 2px 0; background: #eee;">*** DUPLICADO - CONTROL DUEÑO ***</div>';
       }
 
       const ptoVta = data.puntoVenta ? String(data.puntoVenta).padStart(4, '0') : '';
@@ -305,8 +304,8 @@ async function generateFiscalThermalHtml(data: TicketData, config: PrinterConfig
         <title>Ticket Fiscal ${data.nroComprobante}</title>
         <style>
           @page {
-            size: ${pageWidth} auto;
-            margin: 0;
+            size: auto;
+            margin: 0mm;
           }
           * {
             box-sizing: border-box;
@@ -315,31 +314,47 @@ async function generateFiscalThermalHtml(data: TicketData, config: PrinterConfig
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
           }
+          html, body {
+            width: 100%;
+            margin: 0;
+            padding: 0;
+            background: #fff;
+            color: #000;
+          }
           body {
             font-family: 'Courier New', Courier, monospace;
             font-weight: 900;
-            width: ${printableWidth};
-            margin: 0 auto;
-            padding: 2mm 1mm;
-            color: #000;
-            background: #fff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-start;
             font-size: 11px;
             line-height: 1.25;
+          }
+          .ticket-sheet {
+            width: 100%;
+            max-width: ${printableWidth};
+            margin: 0 auto;
+            padding: 2mm 1.5mm;
+            text-align: left;
           }
           .center { text-align: center; }
           .right { text-align: right; }
           .bold { font-weight: 900; }
+          .amount { white-space: nowrap; text-align: right; font-weight: 900; }
           .title { font-size: 14px; font-weight: 900; margin-bottom: 2px; }
           .subtitle { font-size: 10px; font-weight: 900; }
-          .divider { border-bottom: 1px dashed #000; margin: 4px 0; }
-          .double-divider { border-bottom: 2px solid #000; margin: 4px 0; }
-          .row { display: flex; justify-content: space-between; font-size: 10px; font-weight: 900; }
-          .total-row { display: flex; justify-content: space-between; font-size: 13px; font-weight: 900; margin: 4px 0; }
+          .divider { border-bottom: 1px dashed #000; margin: 4px 0; width: 100%; }
+          .double-divider { border-bottom: 2px solid #000; margin: 4px 0; width: 100%; }
+          .row { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; width: 100%; font-size: 10px; font-weight: 900; }
+          .total-row { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; width: 100%; font-size: 13px; font-weight: 900; margin: 4px 0; }
         </style>
       </head>
       <body>
-        ${bodyTicketsHtml}
-        <div style="height: 4mm;"></div>
+        <div class="ticket-sheet">
+          ${bodyTicketsHtml}
+          <div style="height: 4mm;"></div>
+        </div>
       </body>
       </html>
     `;
@@ -449,14 +464,75 @@ export const printerService = {
   ): string {
     const is80 = config.paperWidth === '80mm';
     const charWidth = is80 ? 42 : 32;
+    const doubleCharWidth = Math.floor(charWidth / 2);
 
-    const padLeftRight = (left: string, right: string): string => {
-      const neededSpaces = charWidth - left.length - right.length;
+    const padLeftRight = (left: string, right: string, width: number = charWidth): string => {
+      const neededSpaces = width - left.length - right.length;
       if (neededSpaces <= 0) {
-        const truncatedLeft = left.slice(0, Math.max(0, charWidth - right.length - 1));
+        const truncatedLeft = left.slice(0, Math.max(0, width - right.length - 1));
         return `${truncatedLeft} ${right}`;
       }
       return left + ' '.repeat(neededSpaces) + right;
+    };
+
+    const wrapText = (text: string, width: number = charWidth): string[] => {
+      const clean = String(text ?? '').trim();
+      if (!clean) return [''];
+      if (clean.length <= width) return [clean];
+      const words = clean.split(/\s+/);
+      const lines: string[] = [];
+      let current = '';
+      for (const word of words) {
+        if (!current) {
+          if (word.length <= width) {
+            current = word;
+          } else {
+            for (let i = 0; i < word.length; i += width) {
+              const chunk = word.slice(i, i + width);
+              if (chunk.length === width && i + width < word.length) {
+                lines.push(chunk);
+              } else {
+                current = chunk;
+              }
+            }
+          }
+        } else if (current.length + 1 + word.length <= width) {
+          current += ' ' + word;
+        } else {
+          lines.push(current);
+          current = '';
+          if (word.length <= width) {
+            current = word;
+          } else {
+            for (let i = 0; i < word.length; i += width) {
+              const chunk = word.slice(i, i + width);
+              if (chunk.length === width && i + width < word.length) {
+                lines.push(chunk);
+              } else {
+                current = chunk;
+              }
+            }
+          }
+        }
+      }
+      if (current) lines.push(current);
+      return lines;
+    };
+
+    const blockLine = (text: string, width: number = charWidth): string =>
+      wrapText(text, width)
+        .map(line => line.padEnd(width, ' '))
+        .join('\n') + '\n';
+
+    const centeredWrappedLine = (text: string, width: number = charWidth): string =>
+      wrapText(text, width).join('\n') + '\n';
+
+    const formatDoubleSizeTotal = (totalAmount: number): string => {
+      const formattedTotal = `$${Math.round(totalAmount).toLocaleString('es-AR')}`;
+      if ('TOTAL:'.length + 1 + formattedTotal.length <= doubleCharWidth) {
+        return padLeftRight('TOTAL:', formattedTotal, doubleCharWidth) + '\n';
+      }
+      return `TOTAL:\n${formattedTotal}\n`;
     };
 
     const separator = '-'.repeat(charWidth);
@@ -474,20 +550,20 @@ export const printerService = {
       esc += '[ESC/POS: TEXT FONT_DOUBLE_SIZE]\n';
       esc += 'EL PATRON\n';
       esc += '[ESC/POS: TEXT FONT_NORMAL]\n';
-      esc += `${(data.razonSocial || 'BELLA ORIANA').toUpperCase()}\n`;
+      esc += centeredWrappedLine((data.razonSocial || 'BELLA ORIANA').toUpperCase());
       esc += `CUIT: ${formatCuit(data.cuit || '27-42694613-6')}\n`;
-      esc += `${data.direccion || 'Fotheringham 33, CP 5800, Río Cuarto, Córdoba'}\n`;
-      if (data.telefono) esc += `TEL: ${data.telefono}\n`;
-      esc += `${(data.condicionIvaEmisor || 'IVA MONOTRIBUTO').toUpperCase()}\n`;
-      if (data.inicioActividades) esc += `INICIO ACTIVIDADES: ${data.inicioActividades}\n`;
-      if (data.ingresosBrutos) esc += `IIBB: ${data.ingresosBrutos}\n`;
+      esc += centeredWrappedLine(data.direccion || 'Fotheringham 33, CP 5800, Río Cuarto, Córdoba');
+      if (data.telefono) esc += centeredWrappedLine(`TEL: ${data.telefono}`);
+      esc += centeredWrappedLine((data.condicionIvaEmisor || 'IVA MONOTRIBUTO').toUpperCase());
+      if (data.inicioActividades) esc += centeredWrappedLine(`INICIO ACTIVIDADES: ${data.inicioActividades}`);
+      if (data.ingresosBrutos) esc += centeredWrappedLine(`IIBB: ${data.ingresosBrutos}`);
 
       esc += `${doubleSeparator}\n`;
       esc += `[ ${voucher.letter} ]  COD. ${voucher.code}\n`;
       esc += `${doubleSeparator}\n`;
 
       esc += '[ESC/POS: TEXT FONT_DOUBLE_SIZE]\n';
-      esc += `${voucher.label}\n`;
+      esc += centeredWrappedLine(voucher.label, doubleCharWidth);
       esc += '[ESC/POS: TEXT FONT_NORMAL]\n';
 
       const ptoVta = data.puntoVenta ? String(data.puntoVenta).padStart(4, '0') : '';
@@ -504,19 +580,20 @@ export const printerService = {
         esc += '*** DUPLICADO - CONTROL DUEÑO ***\n';
       }
 
+      // Mantenemos ALIGN CENTER con bloque fijo de charWidth columnas para que el cuerpo
+      // quede centrado simétricamente tanto en cabezales de 58 mm como de 80 mm.
       esc += `${separator}\n`;
-      esc += '[ESC/POS: ALIGN LEFT]\n';
       const clienteName = (data.clienteNombre || 'A CONSUMIDOR FINAL').toUpperCase();
-      esc += `SEÑOR/ES: ${clienteName}\n`;
+      esc += blockLine(`SEÑOR/ES: ${clienteName}`);
       const docVal = data.clienteCuit || data.clienteDniCuit;
       if (docVal) {
         const docTipo = data.clienteDocumentoTipo || (data.clienteCuit ? 'CUIT' : 'DNI');
-        esc += `${docTipo}: ${formatCuit(docVal)}\n`;
+        esc += blockLine(`${docTipo}: ${formatCuit(docVal)}`);
       }
-      esc += `COND. IVA: ${(data.condicionIvaReceptor || 'CONSUMIDOR FINAL').toUpperCase()}\n`;
-      esc += `COND. VENTA: CONTADO\n`;
+      esc += blockLine(`COND. IVA: ${(data.condicionIvaReceptor || 'CONSUMIDOR FINAL').toUpperCase()}`);
+      esc += blockLine('COND. VENTA: CONTADO');
       if (data.clienteDomicilio) {
-        esc += `DOMICILIO: ${data.clienteDomicilio}\n`;
+        esc += blockLine(`DOMICILIO: ${data.clienteDomicilio}`);
       }
 
       esc += `${separator}\n`;
@@ -524,8 +601,7 @@ export const printerService = {
       esc += `${separator}\n`;
 
       data.items.forEach(it => {
-        const desc = it.descripcion;
-        esc += `${desc}\n`;
+        esc += blockLine(it.descripcion);
         const unitPrice = it.precio_unitario ?? it.precioUnitario ?? 0;
         const qtyStr = `  ${it.cantidad} x $${Math.round(unitPrice).toLocaleString('es-AR')}`;
         const subtotalStr = `$${Math.round(it.subtotal).toLocaleString('es-AR')}`;
@@ -539,7 +615,7 @@ export const printerService = {
       }
       esc += `${doubleSeparator}\n`;
       esc += '[ESC/POS: TEXT FONT_DOUBLE_SIZE]\n';
-      esc += padLeftRight('TOTAL:', `$${Math.round(data.total).toLocaleString('es-AR')}`) + '\n';
+      esc += formatDoubleSizeTotal(data.total);
       esc += '[ESC/POS: TEXT FONT_NORMAL]\n';
       esc += `${doubleSeparator}\n`;
 
@@ -547,7 +623,7 @@ export const printerService = {
         esc += '[ESC/POS: ALIGN CENTER]\n';
         esc += 'MEDIOS DE PAGO:\n';
         data.metodosPago.forEach(mp => {
-          esc += padLeftRight(`   ${mp.metodo.toUpperCase()}:`, `$${Math.round(mp.monto).toLocaleString('es-AR')}`) + '\n';
+          esc += padLeftRight(`${mp.metodo.toUpperCase()}:`, `$${Math.round(mp.monto).toLocaleString('es-AR')}`) + '\n';
         });
         esc += `${separator}\n`;
       }
@@ -563,7 +639,7 @@ export const printerService = {
       }
 
       if (data.mensajePie) {
-        esc += `[ESC/POS: ALIGN CENTER]\n${data.mensajePie}\n`;
+        esc += '[ESC/POS: ALIGN CENTER]\n' + centeredWrappedLine(data.mensajePie);
       }
 
       esc += '[ESC/POS: ALIGN CENTER]\n';
@@ -594,7 +670,7 @@ export const printerService = {
     
     esc += '[ESC/POS: ALIGN CENTER]\n';
     esc += '[ESC/POS: TEXT FONT_DOUBLE_SIZE]\n';
-    esc += `${data.nombreComercial.toUpperCase()}\n`;
+    esc += centeredWrappedLine(data.nombreComercial.toUpperCase(), doubleCharWidth);
     esc += '[ESC/POS: TEXT FONT_NORMAL]\n';
     esc += 'TICKET DE CONSUMO\n';
     esc += 'DOCUMENTO NO VALIDO COMO FACTURA\n';
@@ -607,18 +683,18 @@ export const printerService = {
 
     esc += `${doubleSeparator}\n`;
     
-    esc += '[ESC/POS: ALIGN LEFT]\n';
-    esc += `TICKET Nº: ${data.nroComprobante}\n`;
-    esc += `FECHA: ${data.fechaHora}\n`;
-    esc += `MESA: ${formatTicketTableName(data.mesa).toUpperCase()}\n`;
-    esc += `MOZO: ${data.mozo}\n`;
-    esc += `CAJERO: ${data.cajero}\n`;
-    esc += `PEDIDO ID: EP-${data.idPedido}\n`;
+    // Cuerpo en bloque centrado de ancho fijo charWidth para garantizar centrado horizontal perfecto
+    esc += blockLine(`TICKET Nº: ${data.nroComprobante}`);
+    esc += blockLine(`FECHA: ${data.fechaHora}`);
+    esc += blockLine(`MESA: ${formatTicketTableName(data.mesa).toUpperCase()}`);
+    esc += blockLine(`MOZO: ${data.mozo}`);
+    esc += blockLine(`CAJERO: ${data.cajero}`);
+    esc += blockLine(`PEDIDO ID: EP-${data.idPedido}`);
 
     if (copyType === 'cliente') {
-      esc += 'DESTINO: COMPROBANTE CLIENTE\n';
+      esc += blockLine('DESTINO: COMPROBANTE CLIENTE');
     } else if (copyType === 'dueno') {
-      esc += 'DESTINO: CONTROL CAJA / DUEÑO\n';
+      esc += blockLine('DESTINO: CONTROL CAJA / DUEÑO');
     }
 
     esc += `${separator}\n`;
@@ -627,8 +703,7 @@ export const printerService = {
     esc += `${separator}\n`;
     
     data.items.forEach(it => {
-      const desc = it.descripcion;
-      esc += `${desc}\n`;
+      esc += blockLine(it.descripcion);
       const unitPrice = it.precio_unitario ?? it.precioUnitario ?? 0;
       const qtyStr = `  ${it.cantidad} x $${Math.round(unitPrice).toLocaleString('es-AR')}`;
       const subtotalStr = `$${Math.round(it.subtotal).toLocaleString('es-AR')}`;
@@ -646,21 +721,21 @@ export const printerService = {
     esc += `${separator}\n`;
     
     esc += '[ESC/POS: TEXT FONT_DOUBLE_SIZE]\n';
-    esc += padLeftRight('TOTAL:', `$${Math.round(data.total).toLocaleString('es-AR')}`) + '\n';
+    esc += formatDoubleSizeTotal(data.total);
     esc += '[ESC/POS: TEXT FONT_NORMAL]\n';
     
     esc += `${doubleSeparator}\n`;
     esc += '[ESC/POS: ALIGN CENTER]\n';
     esc += 'MEDIOS DE PAGO:\n';
     data.metodosPago.forEach(mp => {
-      esc += padLeftRight(`   ${mp.metodo.toUpperCase()}:`, `$${Math.round(mp.monto).toLocaleString('es-AR')}`) + '\n';
+      esc += padLeftRight(`${mp.metodo.toUpperCase()}:`, `$${Math.round(mp.monto).toLocaleString('es-AR')}`) + '\n';
     });
     if (data.vuelto > 0) {
-      esc += padLeftRight('   VUELTO:', `$${Math.round(data.vuelto).toLocaleString('es-AR')}`) + '\n';
+      esc += padLeftRight('VUELTO:', `$${Math.round(data.vuelto).toLocaleString('es-AR')}`) + '\n';
     }
     esc += `${separator}\n`;
     if (data.mensajePie) {
-      esc += `${data.mensajePie}\n`;
+      esc += centeredWrappedLine(data.mensajePie);
     }
 
     if (copyType === 'dueno') {
@@ -719,7 +794,6 @@ export const printerService = {
     try {
       const is58 = config.paperWidth === '58mm';
       const printableWidth = is58 ? '48mm' : '72mm';
-      const pageWidth = is58 ? '58mm' : '80mm';
 
       const iframe = document.createElement('iframe');
       iframe.style.position = 'fixed';
@@ -742,18 +816,18 @@ export const printerService = {
         return `
           <div style="margin-bottom: 3px;">
             <div style="font-weight: bold; word-break: break-word;">${it.descripcion}</div>
-            <div style="display: flex; justify-content: space-between; font-size: 10px; color: #222;">
+            <div class="row" style="font-size: 10px; color: #222;">
               <span>&nbsp;&nbsp;${it.cantidad} x $${Math.round(unit).toLocaleString('es-AR')}</span>
-              <span style="font-weight: bold;">$${Math.round(it.subtotal).toLocaleString('es-AR')}</span>
+              <span class="amount">$${Math.round(it.subtotal).toLocaleString('es-AR')}</span>
             </div>
           </div>
         `;
       }).join('');
 
       const pagosHtml = data.metodosPago.map(mp => `
-        <div style="display: flex; justify-content: space-between; font-size: 10px;">
+        <div class="row" style="font-size: 10px;">
           <span>${mp.metodo.toUpperCase()}:</span>
-          <span>$${Math.round(mp.monto).toLocaleString('es-AR')}</span>
+          <span class="amount">$${Math.round(mp.monto).toLocaleString('es-AR')}</span>
         </div>
       `).join('');
 
@@ -815,6 +889,7 @@ export const printerService = {
             ${data.vuelto > 0 ? `<div class="row bold"><span>VUELTO:</span><span>$${Math.round(data.vuelto).toLocaleString('es-AR')}</span></div>` : ''}
             
             <div class="divider"></div>
+            ${data.mensajePie ? `<div class="center" style="font-size: 9px; margin: 2px 0;">${data.mensajePie}</div>` : ''}
             <div class="center" style="margin-top: 4px; font-size: 10px;">
               ${footerText}
             </div>
@@ -846,8 +921,8 @@ export const printerService = {
           <title>Ticket ${data.nroComprobante}</title>
           <style>
             @page {
-              size: ${pageWidth} auto;
-              margin: 0;
+              size: auto;
+              margin: 0mm;
             }
             * {
               box-sizing: border-box;
@@ -856,31 +931,47 @@ export const printerService = {
               -webkit-print-color-adjust: exact;
               print-color-adjust: exact;
             }
+            html, body {
+              width: 100%;
+              margin: 0;
+              padding: 0;
+              background: #fff;
+              color: #000;
+            }
             body {
               font-family: 'Courier New', Courier, monospace;
               font-weight: 900;
-              width: ${printableWidth};
-              margin: 0 auto;
-              padding: 2mm 1mm;
-              color: #000;
-              background: #fff;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: flex-start;
               font-size: 11px;
               line-height: 1.25;
+            }
+            .ticket-sheet {
+              width: 100%;
+              max-width: ${printableWidth};
+              margin: 0 auto;
+              padding: 2mm 1.5mm;
+              text-align: left;
             }
             .center { text-align: center; }
             .right { text-align: right; }
             .bold { font-weight: 900; }
+            .amount { white-space: nowrap; text-align: right; font-weight: 900; }
             .title { font-size: 14px; font-weight: 900; margin-bottom: 2px; }
             .subtitle { font-size: 10px; font-weight: 900; }
-            .divider { border-bottom: 1px dashed #000; margin: 4px 0; }
-            .double-divider { border-bottom: 2px solid #000; margin: 4px 0; }
-            .row { display: flex; justify-content: space-between; font-size: 10px; font-weight: 900; }
-            .total-row { display: flex; justify-content: space-between; font-size: 13px; font-weight: 900; margin: 4px 0; }
+            .divider { border-bottom: 1px dashed #000; margin: 4px 0; width: 100%; }
+            .double-divider { border-bottom: 2px solid #000; margin: 4px 0; width: 100%; }
+            .row { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; width: 100%; font-size: 10px; font-weight: 900; }
+            .total-row { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; width: 100%; font-size: 13px; font-weight: 900; margin: 4px 0; }
           </style>
         </head>
         <body>
-          ${bodyTicketsHtml}
-          <div style="height: 4mm;"></div>
+          <div class="ticket-sheet">
+            ${bodyTicketsHtml}
+            <div style="height: 4mm;"></div>
+          </div>
         </body>
         </html>
       `;
@@ -901,7 +992,7 @@ export const printerService = {
         }
       }, 3000);
 
-      return { success: true, message: 'Ticket térmico de 58 mm enviado al motor de impresión del navegador.' };
+      return { success: true, message: `Ticket térmico centrado (${config.paperWidth || '58mm'}) enviado al motor de impresión del navegador.` };
     } catch (err: any) {
       return { success: false, message: `Error en impresión de navegador: ${err.message}` };
     }
@@ -1042,7 +1133,7 @@ export const printerService = {
       if (browserPrintRes.success) {
         return {
           success: true,
-          message: '2 tickets enviados a la impresora térmica mediante el navegador (58 mm).',
+          message: `2 tickets enviados a la impresora térmica mediante el navegador (${effectiveConfig.paperWidth || '58mm'}).`,
           methodUsed: 'BrowserThermal58mm',
           rawText
         };

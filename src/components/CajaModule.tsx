@@ -1139,7 +1139,7 @@ export default function CajaModule({
                     <div>
                       <span className="text-[10px] font-black uppercase text-amber-900 dark:text-amber-300 block">Ticket normal de consumo</span>
                       <p className="text-[9px] text-amber-800/80 dark:text-amber-300/80 mt-0.5 leading-relaxed">
-                        Caja cobra e imprime un ticket interno de 80 mm, sin CAE ni QR fiscal. Si el cliente necesita Factura C, emitila después desde Facturación usando este cobro.
+                        Caja cobra e imprime un ticket interno centrado de {printerConfig.paperWidth || '58mm'}, sin CAE ni QR fiscal. Si el cliente necesita Factura C, emitila después desde Facturación usando este cobro.
                       </p>
                     </div>
                   </div>
@@ -1971,7 +1971,7 @@ export default function CajaModule({
                   </span>
 
                   {/* Simulated thermal roll in 3D container */}
-                  <div style={{ perspective: 1200 }} className="w-full overflow-hidden">
+                  <div style={{ perspective: 1200 }} className="w-full max-w-[300px] mx-auto overflow-hidden">
                     <motion.div
                       key={selectedPedido.id_pedido}
                       initial={{ rotateX: -30, y: -100, opacity: 0, scaleY: 0.1 }}
@@ -1997,7 +1997,7 @@ export default function CajaModule({
                     </div>
 
                     <div className="py-2 border-b border-dotted border-stone-300 space-y-0.5 text-[8.5px]">
-                      <p className="font-bold">TICKET DE CONSUMO - NO VALIDO COMO FACTURA</p>
+                      <p className="font-bold text-center">TICKET DE CONSUMO - NO VALIDO COMO FACTURA</p>
                       <p>CLIENTE: {(selectedCliente?.nombre || 'CONSUMIDOR FINAL').toUpperCase()}</p>
                       <p>FECHA: {new Date().toLocaleDateString('es-AR')} {new Date().toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}hs</p>
                       <p>MESA: {formatTicketTableName(selectedPedido.numero_mesa)} • MOZO: {selectedPedido.mozo}</p>
@@ -2094,7 +2094,7 @@ export default function CajaModule({
                         )}
                       </div>
 
-                      <div className="text-[7.5px] italic text-stone-400 mt-1">
+                      <div className="text-[7.5px] italic text-stone-400 mt-1 text-center">
                         Ticket interno expresado en pesos argentinos.
                       </div>
                     </div>

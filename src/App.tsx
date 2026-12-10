@@ -166,6 +166,8 @@ export default function App() {
   const [mesas, setMesas] = useState<Mesa[]>([]);
   const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [productosMenu, setProductosMenu] = useState<ProductoMenu[]>([]);
+  const productosMenuRef = useRef<ProductoMenu[]>(productosMenu);
+  productosMenuRef.current = productosMenu;
   const [recetas, setRecetas] = useState<RecetaEscandallo[]>([]);
   const [pedidos, setPedidos] = useState<Pedido[]>([]);
   const [mermas, setMermas] = useState<Merma[]>([]);
@@ -1011,33 +1013,35 @@ const [minutosGlobal, setMinutosGlobal] = useState<number>(0);
     contextLabel?: string
   ) => {
     const orderKey = String(orderId);
-    setProductosMenu(prevProds => {
-      const targetQuantities: Record<string, number> = {};
-      for (const item of targetItems || []) {
-        if (!item || item.estado === 'cancelado' || (item.cantidad ?? 0) <= 0) continue;
-        const rawItemId = String(item.id_producto || '').trim().toLowerCase();
-        const rawItemName = String(item.nombre || '').trim().toLowerCase();
-        const matchedProd = prevProds.find(p =>
-          (rawItemId && p.id_producto.toLowerCase() === rawItemId) ||
-          (rawItemName && p.nombre.trim().toLowerCase() === rawItemName)
-        );
-        if (matchedProd && (matchedProd.controla_stock || isBeverageProduct(matchedProd))) {
-          targetQuantities[matchedProd.id_producto] = (targetQuantities[matchedProd.id_producto] || 0) + Number(item.cantidad || 0);
-        }
+    const snapshotProds = productosMenuRef.current;
+
+    const targetQuantities: Record<string, number> = {};
+    for (const item of targetItems || []) {
+      if (!item || item.estado === 'cancelado' || (item.cantidad ?? 0) <= 0) continue;
+      const rawItemId = String(item.id_producto || '').trim().toLowerCase();
+      const rawItemName = String(item.nombre || '').trim().toLowerCase();
+      const matchedProd = snapshotProds.find(p =>
+        (rawItemId && p.id_producto.toLowerCase() === rawItemId) ||
+        (rawItemName && p.nombre.trim().toLowerCase() === rawItemName)
+      );
+      if (matchedProd && (matchedProd.controla_stock || isBeverageProduct(matchedProd))) {
+        targetQuantities[matchedProd.id_producto] = (targetQuantities[matchedProd.id_producto] || 0) + Number(item.cantidad || 0);
       }
+    }
 
-      const prevDiscounted = bebidasStockLedgerRef.current[orderKey] || {};
-      const allProdIds = new Set([...Object.keys(prevDiscounted), ...Object.keys(targetQuantities)]);
-      let changed = false;
-      const updatesToPersist: Array<{ id: string; nombre: string; delta: number; stock_actual: number }> = [];
+    const prevDiscounted = bebidasStockLedgerRef.current[orderKey] || {};
+    const allProdIds = new Set([...Object.keys(prevDiscounted), ...Object.keys(targetQuantities)]);
+    const deltasByProd: Record<string, number> = {};
+    const updatesToPersist: Array<{ id: string; nombre: string; delta: number; stock_actual: number }> = [];
 
-      const nextProds = prevProds.map(prod => {
-        if (!allProdIds.has(prod.id_producto)) return prod;
-        const oldQty = prevDiscounted[prod.id_producto] || 0;
-        const newQty = targetQuantities[prod.id_producto] || 0;
-        const delta = newQty - oldQty;
-        if (delta === 0) return prod;
-        changed = true;
+    for (const prodId of allProdIds) {
+      const oldQty = prevDiscounted[prodId] || 0;
+      const newQty = targetQuantities[prodId] || 0;
+      const delta = newQty - oldQty;
+      if (delta === 0) continue;
+      deltasByProd[prodId] = delta;
+      const prod = snapshotProds.find(p => p.id_producto === prodId);
+      if (prod) {
         const nextStock = Math.max(0, (prod.stock_actual ?? 0) - delta);
         updatesToPersist.push({
           id: prod.id_producto,
@@ -1045,33 +1049,54 @@ const [minutosGlobal, setMinutosGlobal] = useState<number>(0);
           delta,
           stock_actual: nextStock
         });
-        return { ...prod, stock_actual: nextStock, controla_stock: true };
-      });
-
-      if (Object.keys(targetQuantities).length > 0) {
-        bebidasStockLedgerRef.current[orderKey] = targetQuantities;
-      } else {
-        delete bebidasStockLedgerRef.current[orderKey];
       }
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem('el_patron_bebidas_stock_ledger', JSON.stringify(bebidasStockLedgerRef.current));
-        } catch {}
+    }
+
+    if (Object.keys(targetQuantities).length > 0) {
+      delete bebidasStockLedgerRef.current[orderKey];
+      bebidasStockLedgerRef.current[orderKey] = targetQuantities;
+      const keys = Object.keys(bebidasStockLedgerRef.current);
+      if (keys.length > 300) {
+        for (const oldKey of keys.slice(0, keys.length - 300)) {
+          delete bebidasStockLedgerRef.current[oldKey];
+        }
       }
+    } else {
+      delete bebidasStockLedgerRef.current[orderKey];
+    }
 
-      if (changed && updatesToPersist.length > 0) {
-        Promise.allSettled(
-          updatesToPersist.map(u => menuService.update(u.id, { stock_actual: u.stock_actual, controla_stock: true }))
-        ).catch(() => undefined);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('el_patron_bebidas_stock_ledger', JSON.stringify(bebidasStockLedgerRef.current));
+      } catch {}
+    }
 
-        const summary = updatesToPersist
-          .map(u => `${u.nombre} (${u.delta > 0 ? `-${u.delta}` : `+${Math.abs(u.delta)}`} → Stock: ${u.stock_actual})`)
-          .join(', ');
-        addLog('descuento_stock', `STOCK BEBIDAS${contextLabel ? ` (${contextLabel})` : ''}: Pedido #${orderId} — ${summary}`);
-      }
+    if (Object.keys(deltasByProd).length === 0) {
+      return;
+    }
 
-      return changed ? nextProds : prevProds;
-    });
+    setProductosMenu(prevProds =>
+      prevProds.map(prod => {
+        const delta = deltasByProd[prod.id_producto];
+        if (!delta) return prod;
+        return {
+          ...prod,
+          stock_actual: Math.max(0, (prod.stock_actual ?? 0) - delta),
+          controla_stock: true
+        };
+      })
+    );
+
+    if (updatesToPersist.length > 0) {
+      Promise.allSettled(
+        updatesToPersist.map(u => menuService.update(u.id, { stock_actual: u.stock_actual, controla_stock: true }))
+      ).catch(() => undefined);
+
+      const summary = updatesToPersist
+        .map(u => `${u.nombre} (${u.delta > 0 ? `-${u.delta}` : `+${Math.abs(u.delta)}`} → Stock: ${u.stock_actual})`)
+        .join(', ');
+      addLog('descuento_stock', `STOCK BEBIDAS${contextLabel ? ` (${contextLabel})` : ''}: Pedido #${orderId} — ${summary}`);
+    }
   }, [addLog]);
 
 

@@ -106,10 +106,22 @@ export const isBeverageProduct = (p: Partial<ProductoMenu>): boolean => {
   const tip = (p.tipo || '').toLowerCase();
   const id = (p.id_producto || '').toLowerCase();
 
-  return (
+  // 1. Señales explícitas de bebida o control de stock por unidad
+  if (
     p.controla_stock === true ||
     tip === 'vino' ||
     tip === 'bebida' ||
+    id.startsWith('prod_tint_') ||
+    id.startsWith('prod_blan_') ||
+    id.startsWith('prod_rosa_') ||
+    id.startsWith('prod_espu_') ||
+    id.startsWith('prod_aper_') ||
+    id.startsWith('prod_vin_') ||
+    id.startsWith('prod_beb_') ||
+    id.startsWith('prod_champ_') ||
+    id.startsWith('prod_trag_') ||
+    id.startsWith('prod_sin_') ||
+    id.startsWith('prod_cerv_') ||
     cat.includes('bodega') ||
     cat.includes('bebida') ||
     cat.includes('vino') ||
@@ -133,18 +145,42 @@ export const isBeverageProduct = (p: Partial<ProductoMenu>): boolean => {
     sub.includes('gin') ||
     sub.includes('agua') ||
     sub.includes('saborizada') ||
-    sub.includes('jugo') ||
-    id.startsWith('prod_tint_') ||
-    id.startsWith('prod_blan_') ||
-    id.startsWith('prod_rosa_') ||
-    id.startsWith('prod_espu_') ||
-    id.startsWith('prod_aper_') ||
-    id.startsWith('prod_vin_') ||
-    id.startsWith('prod_beb_') ||
-    id.startsWith('prod_champ_') ||
-    id.startsWith('prod_trag_') ||
-    id.startsWith('prod_sin_') ||
-    id.startsWith('prod_cerv_') ||
+    sub.includes('jugo')
+  ) {
+    return true;
+  }
+
+  // 2. Excluir platos de cocina y postres para evitar falsos positivos por ingredientes en el nombre
+  // (ej. "Bondiola al Malbec", "Pollo a la cerveza", "Sorrentinos S. Especial")
+  const isExplicitKitchenDish =
+    tip === 'plato' ||
+    tip === 'postre' ||
+    p.requiere_cocina === true ||
+    cat.includes('entrada') ||
+    cat.includes('carne') ||
+    cat.includes('parrilla') ||
+    cat.includes('corte') ||
+    cat.includes('bife') ||
+    cat.includes('lomo') ||
+    cat.includes('bondiola') ||
+    cat.includes('milanesa') ||
+    cat.includes('pasta') ||
+    cat.includes('pescad') ||
+    cat.includes('marisc') ||
+    cat.includes('criolla') ||
+    cat.includes('guarnicion') ||
+    cat.includes('ensalada') ||
+    cat.includes('minuta') ||
+    cat.includes('postre') ||
+    cat.includes('dulce') ||
+    cat.includes('cocina');
+
+  if (isExplicitKitchenDish) {
+    return false;
+  }
+
+  // 3. Fallback por nombre únicamente para registros sin categorizar
+  return (
     nom.includes('malbec') ||
     nom.includes('cabernet') ||
     nom.includes('coca') ||
@@ -155,8 +191,6 @@ export const isBeverageProduct = (p: Partial<ProductoMenu>): boolean => {
     nom.includes('soda') ||
     nom.includes('agua') ||
     nom.startsWith('s. ') ||
-    nom.includes('s. ') ||
-    nom.startsWith('s.') ||
     nom.includes('saborizada') ||
     nom.includes('cerveza') ||
     nom.includes('stella') ||
@@ -376,7 +410,17 @@ const OBSOLETE_BEVERAGES = new Set([
   'prod_gaseosa',
   'prod_agua_saborizada',
   'aguaconsingas',
-  'gaseosaslineacocacola'
+  'gaseosaslineacocacola',
+  // Semillas legacy reemplazadas por las 115 bebidas oficiales del catálogo (algunas mal cargadas como sin alcohol)
+  'prod_beb_aperol',
+  'prod_beb_fernet',
+  'prod_beb_gin',
+  'prod_beb_whisky',
+  'prod_coca_cola_original',
+  'prod_coca_cola_zero',
+  'prod_fanta',
+  'prod_sprite',
+  'prod_sprite_zero'
 ]);
 
 export const deduplicateMenuProducts = (items: ProductoMenu[]): ProductoMenu[] => {
@@ -424,6 +468,7 @@ export const deduplicateMenuProducts = (items: ProductoMenu[]): ProductoMenu[] =
         ? override.descripcion
         : ((item.descripcion?.length || 0) >= (existing.descripcion?.length || 0) ? item.descripcion : existing.descripcion);
 
+      const resolvedCat = override?.categoria ? normalizeCategoryName(override.categoria) : (item.categoria || existing.categoria);
       const merged: ProductoMenu = {
         ...existing,
         ...item,
@@ -432,12 +477,19 @@ export const deduplicateMenuProducts = (items: ProductoMenu[]): ProductoMenu[] =
         imagen: chosenImg,
         descripcion: chosenDesc,
         precio_venta: override?.precio_venta && override.precio_venta > 0 ? override.precio_venta : (item.precio_venta > 0 ? item.precio_venta : existing.precio_venta),
-        categoria: override?.categoria ? normalizeCategoryName(override.categoria) : (item.categoria || existing.categoria),
-        subcategoria: item.subcategoria || existing.subcategoria,
-        unidad_medida: item.unidad_medida || existing.unidad_medida,
-        stock_actual: item.stock_actual !== undefined ? item.stock_actual : existing.stock_actual,
-        stock_minimo: item.stock_minimo !== undefined ? item.stock_minimo : existing.stock_minimo,
-        controla_stock: Boolean(item.controla_stock || existing.controla_stock)
+        categoria: resolvedCat,
+        tipo: override?.categoria ? inferTipo(resolvedCat) : (item.tipo || existing.tipo),
+        subcategoria: override?.subcategoria !== undefined ? override.subcategoria : (item.subcategoria || existing.subcategoria),
+        unidad_medida: override?.unidad_medida !== undefined ? override.unidad_medida : (item.unidad_medida || existing.unidad_medida),
+        stock_actual: override?.stock_actual !== undefined
+          ? override.stock_actual
+          : (item.stock_actual !== undefined ? item.stock_actual : existing.stock_actual),
+        stock_minimo: override?.stock_minimo !== undefined
+          ? override.stock_minimo
+          : (item.stock_minimo !== undefined ? item.stock_minimo : existing.stock_minimo),
+        controla_stock: override?.controla_stock !== undefined
+          ? override.controla_stock
+          : Boolean(item.controla_stock || existing.controla_stock)
       };
 
       byKey.set(existingKey, merged);
@@ -517,6 +569,15 @@ const toCoreSupabaseProductoMenu = (prod: ProductoMenu | Partial<ProductoMenu>) 
   tipo: prod.tipo || 'plato',
   tiempo_preparacion_estimado: Number(prod.tiempo_preparacion_estimado || 12),
   requiere_cocina: Boolean(prod.requiere_cocina)
+});
+
+const toStockSupabaseProductoMenu = (prod: ProductoMenu | Partial<ProductoMenu>) => ({
+  ...toCoreSupabaseProductoMenu(prod),
+  subcategoria: prod.subcategoria || null,
+  unidad_medida: prod.unidad_medida || null,
+  stock_actual: Number(prod.stock_actual ?? 0),
+  stock_minimo: Number(prod.stock_minimo ?? 2),
+  controla_stock: Boolean(prod.controla_stock)
 });
 
 const getCachedProductById = (id: string): ProductoMenu | undefined => {
@@ -664,7 +725,10 @@ export const menuService = {
           if (supabase) {
             const { error } = await supabase.from('productos_menu').upsert([payload], { onConflict: 'id_producto' });
             if (error) {
-              await supabase.from('productos_menu').upsert([toCoreSupabaseProductoMenu(prod)], { onConflict: 'id_producto' });
+              const { error: stockErr } = await supabase.from('productos_menu').upsert([toStockSupabaseProductoMenu(prod)], { onConflict: 'id_producto' });
+              if (stockErr) {
+                await supabase.from('productos_menu').upsert([toCoreSupabaseProductoMenu(prod)], { onConflict: 'id_producto' });
+              }
             }
           }
         } catch (e) {
@@ -763,7 +827,10 @@ export const menuService = {
             if (updErr) {
               const { error: upsErr } = await supabase.from('productos_menu').upsert([payload], { onConflict: 'id_producto' });
               if (upsErr) {
-                await supabase.from('productos_menu').upsert([toCoreSupabaseProductoMenu(merged)], { onConflict: 'id_producto' });
+                const { error: stockUpsErr } = await supabase.from('productos_menu').upsert([toStockSupabaseProductoMenu(merged)], { onConflict: 'id_producto' });
+                if (stockUpsErr) {
+                  await supabase.from('productos_menu').upsert([toCoreSupabaseProductoMenu(merged)], { onConflict: 'id_producto' });
+                }
               }
             }
           }

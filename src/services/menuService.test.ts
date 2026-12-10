@@ -219,5 +219,74 @@ test('menuService update persiste la edición completa de platos (nombre, precio
   localStorage.removeItem('el_patron_beverage_stock_map');
 });
 
+test('isBeverageProduct no clasifica como bebida platos de cocina que llevan vino o cerveza en el nombre', async () => {
+  const { isBeverageProduct } = await import('./menuService');
+
+  assert.equal(
+    isBeverageProduct({
+      id_producto: 'prod_plato_bondiola_malbec',
+      nombre: 'Bondiola braseada al Malbec',
+      categoria: 'Cortes a la Parrilla',
+      tipo: 'plato',
+      requiere_cocina: true
+    }),
+    false
+  );
+
+  assert.equal(
+    isBeverageProduct({
+      id_producto: 'prod_plato_pollo_cerveza',
+      nombre: 'Pollo al disco a la cerveza negra',
+      categoria: 'Comidas Criollas',
+      tipo: 'plato'
+    }),
+    false
+  );
+
+  assert.equal(
+    isBeverageProduct({
+      id_producto: 'prod_pasta_sorrentinos_s',
+      nombre: 'Sorrentinos S. Especial de la Casa',
+      categoria: 'Pastas Artesanales',
+      tipo: 'plato'
+    }),
+    false
+  );
+});
+
+test('deduplicateMenuProducts descarta bebidas legacy duplicadas y conserva overrides de stock y categoría en bebidas', async () => {
+  const { deduplicateMenuProducts } = await import('./menuService');
+
+  const legacyAndOfficial: ProductoMenu[] = [
+    {
+      id_producto: 'prod_beb_fernet',
+      nombre: 'Fernet Branca Estilo Patrón',
+      precio_venta: 4500,
+      categoria: 'Bebidas sin alcohol',
+      activo: true,
+      imagen: ''
+    },
+    {
+      id_producto: 'prod_sin__coca_cola_350cc',
+      nombre: 'Coca-Cola Original 350cc',
+      precio_venta: 3200,
+      categoria: 'Bebidas sin alcohol',
+      subcategoria: 'Gaseosas',
+      stock_actual: 24,
+      stock_minimo: 6,
+      controla_stock: true,
+      tipo: 'bebida',
+      activo: true,
+      imagen: ''
+    }
+  ];
+
+  const deduped = deduplicateMenuProducts(legacyAndOfficial);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].id_producto, 'prod_sin__coca_cola_350cc');
+  assert.equal(deduped[0].tipo, 'bebida');
+  assert.equal(deduped[0].stock_actual, 24);
+});
+
 
 
