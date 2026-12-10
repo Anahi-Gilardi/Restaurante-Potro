@@ -77,9 +77,9 @@ import { stockEngine } from './services/stock/stockEngine';
 import { pedidosService } from './services/pedidosService';
 import { orderTransactionService } from './services/orderTransactionService';
 import { resolveSessionOperator } from './lib/sessionOperator';
-import { isSameTable, doesOrderBelongToTable } from './lib/tableOrders';
+import { isSameTable, doesOrderBelongToTable, findStaleOccupiedTables } from './lib/tableOrders';
 import { uniteTablesInList, separateTablesInList, formatUnitedTableName } from './lib/tableUnions';
-import { preloadGoogleSheetsCache, sheetFetchAllTables, sheetUpsertRow } from './lib/googleSheetsClient';
+import { preloadGoogleSheetsCache, sheetUpsertRow } from './lib/googleSheetsClient';
 
 const areMesasEquivalent = (prev: Mesa[], next: Mesa[]): boolean => {
   if (prev === next) return true;
@@ -500,29 +500,122 @@ export default function App() {
     setOperationalDataStatus('loading');
     setOperationalDataError('');
 
+    const reconcileOrder = (order: Pedido): Pedido => {
+      if (cancelledOrderIdsSetRef.current.has(order.id_pedido)) {
+        return { ...order, estado_comanda: 'cancelado' as const };
+      }
+      if (cobradoOrderIdsSetRef.current.has(order.id_pedido)) {
+        return { ...order, estado_comanda: 'entregado_cobrado' as const };
+      }
+      return order;
+    };
+
+    const isRecentInFlightLocalOrder = (order: Pedido): boolean => {
+      if (!order?.fecha_hora) return false;
+      const ts = new Date(order.fecha_hora).getTime();
+      return Number.isFinite(ts) && Math.abs(Date.now() - ts) <= 3 * 60 * 1000;
+    };
+
+    const mergeFreshPedidosWithInFlight = (refreshed: Pedido[], current: Pedido[]): Pedido[] => {
+      const reconciled = refreshed.map(reconcileOrder);
+      const processedIds = new Set<number>();
+      const merged: Pedido[] = [];
+
+      // 1. Procesar pedidos remotos, pero si el pedido local activo recién modificado tiene más ítems en vuelo, preservar la versión local más rica
+      reconciled.forEach(remoteOrder => {
+        processedIds.add(remoteOrder.id_pedido);
+        const currentOrder = current.find(c => c.id_pedido === remoteOrder.id_pedido);
+        if (
+          currentOrder &&
+          remoteOrder.estado_comanda !== 'cancelado' &&
+          remoteOrder.estado_comanda !== 'entregado_cobrado' &&
+          currentOrder.estado_comanda !== 'cancelado' &&
+          currentOrder.estado_comanda !== 'entregado_cobrado' &&
+          !cancelledOrderIdsSetRef.current.has(currentOrder.id_pedido) &&
+          !cobradoOrderIdsSetRef.current.has(currentOrder.id_pedido)
+        ) {
+          const localItemCount = currentOrder.items?.length ?? 0;
+          const remoteItemCount = remoteOrder.items?.length ?? 0;
+          if (localItemCount > remoteItemCount) {
+            merged.push({
+              ...remoteOrder,
+              items: currentOrder.items,
+              observaciones: currentOrder.observaciones || remoteOrder.observaciones,
+            });
+            return;
+          }
+        }
+        merged.push(remoteOrder);
+      });
+
+      // 2. Preservar únicamente pedidos activos locales recién creados (últimos 3 min) que aún no impactaron en Google Sheets
+      current.forEach(localOrder => {
+        if (
+          !processedIds.has(localOrder.id_pedido) &&
+          localOrder.estado_comanda !== 'cancelado' &&
+          localOrder.estado_comanda !== 'entregado_cobrado' &&
+          !cancelledOrderIdsSetRef.current.has(localOrder.id_pedido) &&
+          !cobradoOrderIdsSetRef.current.has(localOrder.id_pedido) &&
+          isRecentInFlightLocalOrder(localOrder)
+        ) {
+          merged.unshift(localOrder);
+        }
+      });
+
+      return merged;
+    };
+
+    const healStaleOccupiedMesas = (rawMesas: Mesa[], activePedidosList: Pedido[]): Mesa[] => {
+      const stale = findStaleOccupiedTables(rawMesas, activePedidosList);
+      if (stale.length === 0) return rawMesas;
+      const staleIds = new Set(stale.map(t => t.id_mesa));
+      const sb = tryGetActiveSupabaseClient();
+      if (sb) {
+        sb.from('mesas')
+          .update({
+            estado: 'libre',
+            comensales_actuales: null,
+            updated_at: new Date().toISOString()
+          })
+          .in('id_mesa', Array.from(staleIds))
+          .then(() => undefined, () => undefined);
+      }
+      return rawMesas.map(m =>
+        staleIds.has(m.id_mesa)
+          ? { ...m, estado: 'libre' as const, comensales: undefined }
+          : m
+      );
+    };
+
     const loadData = async () => {
       try {
         const [
           savedUsuarios,
-          dbMesas,
+          rawDbMesas,
           fetchedInsumos,
           fetchedProducts,
           fetchedRecipes,
-          dbPedidos,
+          rawDbPedidos,
           dbMermas,
         ] = await Promise.all([
           dbFetchUsuarios(),
-          dbFetchMesas(),
+          dbFetchMesas(true),
           dbFetchInsumos(),
           dbFetchProductosMenu(),
           dbFetchRecetas(),
-          dbFetchPedidos(),
+          dbFetchPedidos(true),
           dbFetchMermas(),
         ]);
 
         let dbInsumos = fetchedInsumos;
         let dbProducts = fetchedProducts;
         let dbRecipes = fetchedRecipes;
+        const dbPedidos = rawDbPedidos ? rawDbPedidos.map(reconcileOrder) : rawDbPedidos;
+        const dbMesas = rawDbMesas
+          ? reconcileFreshMesasWithRecentlyFreed(
+              dbPedidos ? healStaleOccupiedMesas(rawDbMesas, dbPedidos) : rawDbMesas
+            )
+          : rawDbMesas;
 
         if (!active) return;
 
@@ -572,31 +665,6 @@ export default function App() {
 
         // Sincronización del estado de caja en tiempo real al ingresar al sistema
         syncRemoteCajaState(true);
-
-        // Sincronización silenciosa en segundo plano con Google Sheets (sin bloquear la interfaz)
-        sheetFetchAllTables(true).then(async () => {
-          if (!active) return;
-          try {
-            const [refreshMesas, refreshPedidos, refreshMenu, refreshUsuarios] = await Promise.all([
-              dbFetchMesas(false),
-              dbFetchPedidos(false),
-              dbFetchProductosMenu(),
-              dbFetchUsuarios(),
-            ]);
-            if (active && refreshMesas) {
-              const safeMesas = reconcileFreshMesasWithRecentlyFreed(refreshMesas);
-              setMesas(prev => areMesasEquivalent(prev, safeMesas) ? prev : safeMesas);
-            }
-            if (active && refreshPedidos) {
-              setPedidos(prev => arePedidosEquivalent(prev, refreshPedidos) ? prev : refreshPedidos);
-            }
-            if (active && refreshMenu) setProductosMenu(refreshMenu);
-            if (active && refreshUsuarios && refreshUsuarios.length > 0) setUsuarios(refreshUsuarios);
-            syncRemoteCajaState(false);
-          } catch {
-            // Silencioso en background
-          }
-        }).catch(() => undefined);
       } catch (err) {
         console.warn('Carga de datos operativos resiliente:', err);
         if (active) {
@@ -610,62 +678,6 @@ export default function App() {
     };
 
     loadData();
-
-    const reconcileOrder = (order: Pedido): Pedido => {
-      if (cancelledOrderIdsSetRef.current.has(order.id_pedido)) {
-        return { ...order, estado_comanda: 'cancelado' as const };
-      }
-      if (cobradoOrderIdsSetRef.current.has(order.id_pedido)) {
-        return { ...order, estado_comanda: 'entregado_cobrado' as const };
-      }
-      return order;
-    };
-
-    const mergeFreshPedidosWithInFlight = (refreshed: Pedido[], current: Pedido[]): Pedido[] => {
-      const reconciled = refreshed.map(reconcileOrder);
-      const processedIds = new Set<number>();
-      const merged: Pedido[] = [];
-
-      // 1. Procesar pedidos remotos, pero si el pedido local activo tiene más ítems o cambios en vuelo, preservar la versión local más rica
-      reconciled.forEach(remoteOrder => {
-        processedIds.add(remoteOrder.id_pedido);
-        const currentOrder = current.find(c => c.id_pedido === remoteOrder.id_pedido);
-        if (
-          currentOrder &&
-          currentOrder.estado_comanda !== 'cancelado' &&
-          currentOrder.estado_comanda !== 'entregado_cobrado' &&
-          !cancelledOrderIdsSetRef.current.has(currentOrder.id_pedido) &&
-          !cobradoOrderIdsSetRef.current.has(currentOrder.id_pedido)
-        ) {
-          const localItemCount = currentOrder.items?.length ?? 0;
-          const remoteItemCount = remoteOrder.items?.length ?? 0;
-          if (localItemCount > remoteItemCount) {
-            merged.push({
-              ...remoteOrder,
-              items: currentOrder.items,
-              observaciones: currentOrder.observaciones || remoteOrder.observaciones,
-            });
-            return;
-          }
-        }
-        merged.push(remoteOrder);
-      });
-
-      // 2. Preservar pedidos activos locales en vuelo que aún no impactaron en Google Sheets
-      current.forEach(localOrder => {
-        if (
-          !processedIds.has(localOrder.id_pedido) &&
-          localOrder.estado_comanda !== 'cancelado' &&
-          localOrder.estado_comanda !== 'entregado_cobrado' &&
-          !cancelledOrderIdsSetRef.current.has(localOrder.id_pedido) &&
-          !cobradoOrderIdsSetRef.current.has(localOrder.id_pedido)
-        ) {
-          merged.unshift(localOrder);
-        }
-      });
-
-      return merged;
-    };
 
     if (client) {
       const activeChannel = client.channel('realtime_pedidos_app');
@@ -1235,7 +1247,12 @@ const [minutosGlobal, setMinutosGlobal] = useState<number>(0);
     }
 
     clearMesaRecentlyFreed(newPedidoData.id_mesa, newPedidoData.numero_mesa);
-    const updatedMesas = mesas.map(m => String(m.id_mesa) === String(newPedidoData.id_mesa) ? { ...m, estado: 'ocupada' as const, comensales: newPedidoData.comensales || 2 } : m);
+    const occupiedAtIso = new Date().toISOString();
+    const updatedMesas = mesas.map(m =>
+      String(m.id_mesa) === String(newPedidoData.id_mesa)
+        ? ({ ...m, estado: 'ocupada' as const, comensales: newPedidoData.comensales || 2, ocupada_desde: occupiedAtIso, updated_at: occupiedAtIso } as Mesa)
+        : m
+    );
     setMesas(updatedMesas);
 
     // Descuento y sincronización exacta de stock en productos_menu para bebidas de la comanda
@@ -1397,6 +1414,79 @@ const [minutosGlobal, setMinutosGlobal] = useState<number>(0);
     addLog('sistema', `SESIÓN: Usuario operativo actualizado a ${nextUser.nombre} (${nextUser.rol}).`);
   };
 
+  const handleRefreshSalon = useCallback(async () => {
+    if (isDemoSession || !hasSupabaseSession) return;
+    try {
+      const [freshMesas, freshPedidos] = await Promise.all([
+        dbFetchMesas(true),
+        dbFetchPedidos(true)
+      ]);
+      let nextPedidosSnapshot: Pedido[] | null = null;
+      if (freshPedidos) {
+        setPedidos(prev => {
+          const reconciled = freshPedidos.map(order => {
+            if (cancelledOrderIdsSetRef.current.has(order.id_pedido)) {
+              return { ...order, estado_comanda: 'cancelado' as const };
+            }
+            if (cobradoOrderIdsSetRef.current.has(order.id_pedido)) {
+              return { ...order, estado_comanda: 'entregado_cobrado' as const };
+            }
+            return order;
+          });
+          const processedIds = new Set<number>();
+          const merged: Pedido[] = [];
+          reconciled.forEach(remoteOrder => {
+            processedIds.add(remoteOrder.id_pedido);
+            const currentOrder = prev.find(c => c.id_pedido === remoteOrder.id_pedido);
+            if (
+              currentOrder &&
+              remoteOrder.estado_comanda !== 'cancelado' &&
+              remoteOrder.estado_comanda !== 'entregado_cobrado' &&
+              currentOrder.estado_comanda !== 'cancelado' &&
+              currentOrder.estado_comanda !== 'entregado_cobrado' &&
+              (currentOrder.items?.length ?? 0) > (remoteOrder.items?.length ?? 0)
+            ) {
+              merged.push({
+                ...remoteOrder,
+                items: currentOrder.items,
+                observaciones: currentOrder.observaciones || remoteOrder.observaciones,
+              });
+              return;
+            }
+            merged.push(remoteOrder);
+          });
+          prev.forEach(localOrder => {
+            const ts = localOrder?.fecha_hora ? new Date(localOrder.fecha_hora).getTime() : 0;
+            const isRecent = Number.isFinite(ts) && Math.abs(Date.now() - ts) <= 3 * 60 * 1000;
+            if (
+              !processedIds.has(localOrder.id_pedido) &&
+              localOrder.estado_comanda !== 'cancelado' &&
+              localOrder.estado_comanda !== 'entregado_cobrado' &&
+              !cancelledOrderIdsSetRef.current.has(localOrder.id_pedido) &&
+              !cobradoOrderIdsSetRef.current.has(localOrder.id_pedido) &&
+              isRecent
+            ) {
+              merged.unshift(localOrder);
+            }
+          });
+          nextPedidosSnapshot = merged;
+          return arePedidosEquivalent(prev, merged) ? prev : merged;
+        });
+      }
+      if (freshMesas) {
+        const stale = nextPedidosSnapshot ? findStaleOccupiedTables(freshMesas, nextPedidosSnapshot) : [];
+        const staleIds = new Set(stale.map(t => t.id_mesa));
+        const cleanedMesas = staleIds.size > 0
+          ? freshMesas.map(m => staleIds.has(m.id_mesa) ? { ...m, estado: 'libre' as const, comensales: undefined } : m)
+          : freshMesas;
+        const safeMesas = reconcileFreshMesasWithRecentlyFreed(cleanedMesas);
+        setMesas(prev => areMesasEquivalent(prev, safeMesas) ? prev : safeMesas);
+      }
+    } catch {
+      // Silencioso si hay microcorte
+    }
+  }, [isDemoSession, hasSupabaseSession, reconcileFreshMesasWithRecentlyFreed]);
+
   // NUEVO: Validación estricta en el método de navegación
   const handleNavigate = (view: AppView) => {
     if (['proveedores', 'promociones', 'reservas', 'usuarios', 'backups'].includes(view)) {
@@ -1414,6 +1504,9 @@ const [minutosGlobal, setMinutosGlobal] = useState<number>(0);
     setActiveView(view);
     if (typeof window !== 'undefined') window.localStorage.setItem('el_patron_active_view', view);
     setIsSidebarCollapsed(true);
+    if (view === 'mozo' || view === 'mesas') {
+      void handleRefreshSalon();
+    }
   };
 
   const handleLoginSuccess = (user: Usuario, mode: 'demo' | 'supabase') => {
@@ -2614,6 +2707,7 @@ const [minutosGlobal, setMinutosGlobal] = useState<number>(0);
                 permitirVentaSinStock={permitirVentaSinStock}
                 isCajaOpen={isCajaOpen}
                 onGoToCaja={(allowedViews || []).includes('caja') ? () => handleNavigate('caja') : undefined}
+                onRefreshSalon={handleRefreshSalon}
               />
             )}
             {activeView === 'cocina' && COCINA_MODULE_ENABLED && (

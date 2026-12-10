@@ -51,6 +51,10 @@ export interface Mesa {
     mesas_unidas?: number[];
     /** ID de la mesa principal si esta mesa está unida a otra */
     parent_id?: number | null;
+    /** Marca temporal ISO cuando la mesa pasó a estado ocupada */
+    ocupada_desde?: string;
+    /** Última actualización ISO registrada en Supabase */
+    updated_at?: string;
 }
 
 export interface Insumo {

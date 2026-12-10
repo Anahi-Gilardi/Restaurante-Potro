@@ -1,6 +1,6 @@
 ﻿import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getTableActiveInfo, isTableOccupied, doesOrderBelongToTable, isOrderActive } from './tableOrders';
+import { getTableActiveInfo, isTableOccupied, doesOrderBelongToTable, isOrderActive, findStaleOccupiedTables } from './tableOrders';
 import { parseVoiceCommand } from '../components/MozoTerminal';
 import type { Mesa, Pedido, ProductoMenu } from '../types';
 
@@ -139,4 +139,59 @@ test('parseVoiceCommand reconoce mesas 11 a 14 por palabra y por digito', () => 
   const res14 = parseVoiceCommand('mesa catorce un bife de chorizo', mockProds);
   assert.equal(res14.mesa, 14);
   assert.equal(res14.items.length, 1);
+});
+
+test('mesa recién sentada conserva estado Ocupada aunque existan pedidos históricos cobrados en Google Sheets', () => {
+  const closedAt = new Date(Date.now() - 2 * 60 * 60 * 1000); // cobrada hace 2h
+  const seatedNow = new Date(Date.now() - 2 * 60 * 1000).toISOString(); // sentada hace 2 min
+
+  const mesaRecienSentada: Mesa = {
+    id_mesa: 4,
+    numero_mesa: 'Mesa 4',
+    estado: 'ocupada',
+    comensales: 3,
+    capacidad: 4,
+    ocupada_desde: seatedNow,
+  };
+
+  const pedidosHistoricos: Pedido[] = [
+    {
+      ...MOCK_PEDIDOS[0],
+      estado_comanda: 'entregado_cobrado',
+      fecha_hora: closedAt,
+    }
+  ];
+
+  const info = getTableActiveInfo(mesaRecienSentada, pedidosHistoricos);
+  assert.equal(info.isOcupada, true, 'No debe vaciarse al cargar el historial de Google Sheets');
+  assert.equal(findStaleOccupiedTables([mesaRecienSentada], pedidosHistoricos).length, 0);
+});
+
+test('mesa con estado ocupada huérfano anterior al último pedido cobrado se computa Libre y se detecta para saneamiento', () => {
+  const seatedOld = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+  const closedLater = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+  const mesaHuerfana: Mesa = {
+    id_mesa: 4,
+    numero_mesa: 'Mesa 4',
+    estado: 'ocupada',
+    comensales: 2,
+    capacidad: 4,
+    ocupada_desde: seatedOld,
+  };
+
+  const pedidosHistoricos: Pedido[] = [
+    {
+      ...MOCK_PEDIDOS[0],
+      estado_comanda: 'entregado_cobrado',
+      fecha_hora: closedLater,
+    }
+  ];
+
+  const info = getTableActiveInfo(mesaHuerfana, pedidosHistoricos);
+  assert.equal(info.isOcupada, false);
+  assert.equal(info.labelText, 'Libre');
+  const stale = findStaleOccupiedTables([mesaHuerfana], pedidosHistoricos);
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].id_mesa, 4);
 });

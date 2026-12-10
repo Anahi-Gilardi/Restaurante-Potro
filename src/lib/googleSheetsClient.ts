@@ -184,7 +184,9 @@ if (typeof window !== 'undefined') {
 }
 
 const SHEETS_TIMEOUT_MS = 30_000;
-const RECENT_MUTATION_GRACE_MS = 18_000; // 18s de protección tras escritura local para evitar que lecturas en paralelo pisen cambios recientes
+const RECENT_MUTATION_GRACE_MS = 45_000; // 45s de protección tras escritura local (supera timeout de 30s de Apps Script)
+const IN_FLIGHT_LOCAL_ORDER_MAX_AGE_MS = 3 * 60 * 1000; // 3 min máximo para preservar órdenes locales aún no reflejadas en Sheets
+const unavailableSheetTables = new Set<string>();
 const tableWriteQueues: Record<string, Promise<any>> = {};
 const pendingWriteCounts: Record<string, number> = {};
 const recentRowMutations: Record<string, Map<string, { row: any; deleted?: boolean; timestamp: number }>> = {};
@@ -362,6 +364,97 @@ function mergeProtectedLocalMutations(tableName: string, remoteRows: any[]): any
   return merged;
 }
 
+function mergeActiveLocalPedidosCabecera(remoteRows: any[], localRows: any[] | undefined): any[] {
+  if (!Array.isArray(localRows) || localRows.length === 0) return remoteRows;
+
+  const now = Date.now();
+  const mutMap = recentRowMutations['pedidos_cabecera'];
+  const hasPendingWrites = (pendingWriteCounts['pedidos_cabecera'] || 0) > 0;
+
+  const rawCancelled = typeof window !== 'undefined' ? window.localStorage.getItem('el_patron_cancelled_order_ids') : null;
+  const rawCobrado = typeof window !== 'undefined' ? window.localStorage.getItem('el_patron_cobrado_order_ids') : null;
+  const cancelledSet = new Set<number>(rawCancelled ? JSON.parse(rawCancelled).map(Number) : []);
+  const cobradoSet = new Set<number>(rawCobrado ? JSON.parse(rawCobrado).map(Number) : []);
+
+  const parseItems = (raw: any): any[] => {
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === 'string') {
+      try { return JSON.parse(raw); } catch { return []; }
+    }
+    return [];
+  };
+
+  const isLocalRowInFlight = (row: any, idStr: string): boolean => {
+    if (mutMap?.has(idStr) || hasPendingWrites) return true;
+    if (row?.fecha_hora) {
+      const ts = new Date(row.fecha_hora).getTime();
+      if (Number.isFinite(ts) && Math.abs(now - ts) <= IN_FLIGHT_LOCAL_ORDER_MAX_AGE_MS) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const mergedList: any[] = [];
+  const processedIds = new Set<string>();
+
+  remoteRows.forEach((remoteRow: any) => {
+    const idNum = Number(remoteRow.id_pedido);
+    const idStr = String(remoteRow.id_pedido);
+    processedIds.add(idStr);
+
+    if (cancelledSet.has(idNum)) {
+      mergedList.push({ ...remoteRow, estado_comanda: 'cancelado' });
+      return;
+    }
+    if (cobradoSet.has(idNum)) {
+      mergedList.push({ ...remoteRow, estado_comanda: 'entregado_cobrado' });
+      return;
+    }
+
+    const localRow = localRows.find((l: any) => String(l.id_pedido) === idStr);
+    if (
+      localRow &&
+      remoteRow.estado_comanda !== 'cancelado' &&
+      remoteRow.estado_comanda !== 'entregado_cobrado' &&
+      localRow.estado_comanda !== 'cancelado' &&
+      localRow.estado_comanda !== 'entregado_cobrado' &&
+      isLocalRowInFlight(localRow, idStr)
+    ) {
+      const localItems = parseItems(localRow.items);
+      const remoteItems = parseItems(remoteRow.items);
+      if (localItems.length > remoteItems.length) {
+        mergedList.push({
+          ...remoteRow,
+          items: localRow.items,
+          total: localRow.total || remoteRow.total,
+          observaciones: localRow.observaciones || remoteRow.observaciones
+        });
+        return;
+      }
+    }
+    mergedList.push(remoteRow);
+  });
+
+  // Preservar únicamente órdenes locales recién creadas/en vuelo que todavía no impactaron en Google Sheets
+  localRows.forEach((localRow: any) => {
+    const idNum = Number(localRow.id_pedido);
+    const idStr = String(localRow.id_pedido);
+    if (
+      !processedIds.has(idStr) &&
+      localRow.estado_comanda !== 'cancelado' &&
+      localRow.estado_comanda !== 'entregado_cobrado' &&
+      !cancelledSet.has(idNum) &&
+      !cobradoSet.has(idNum) &&
+      isLocalRowInFlight(localRow, idStr)
+    ) {
+      mergedList.unshift(localRow);
+    }
+  });
+
+  return mergedList;
+}
+
 export async function sheetFetchAllTables(forceFresh = false): Promise<Record<string, any[]>> {
   const now = Date.now();
   const lastAllFetch = Math.max(...Object.values(lastFetchTimestamps), 0);
@@ -388,7 +481,14 @@ export async function sheetFetchAllTables(forceFresh = false): Promise<Record<st
       if (json.success && json.data) {
         const fetchTime = Date.now();
         for (const [tbl, rows] of Object.entries(json.data)) {
-          const safeRows = Array.isArray(rows) ? mergeProtectedLocalMutations(tbl, rows) : rows;
+          if (tbl === 'mesas' && Array.isArray(rows) && rows.length === 0) {
+            // La tabla 'mesas' reside en Supabase; no pisar el caché local con un array vacío si la pestaña no existe en Sheets
+            continue;
+          }
+          let safeRows: any = Array.isArray(rows) ? mergeProtectedLocalMutations(tbl, rows) : rows;
+          if (tbl === 'pedidos_cabecera' && Array.isArray(safeRows)) {
+            safeRows = mergeActiveLocalPedidosCabecera(safeRows, cachedTables[tbl]);
+          }
           cachedTables[tbl] = safeRows;
           lastFetchTimestamps[tbl] = fetchTime;
           setTableStorageCache(tbl, safeRows);
@@ -429,18 +529,15 @@ function revalidateTableInBackground(tableName: string): void {
  * Ejecuta la llamada física de red para una tabla específica con deduplicación en vuelo.
  */
 async function executeFetchTable<T = any>(tableName: string): Promise<T[]> {
-  if (inFlightTableFetches.has(tableName)) {
-    return inFlightTableFetches.get(tableName)!;
+  if (unavailableSheetTables.has(tableName)) {
+    if (cachedTables[tableName] !== undefined && Array.isArray(cachedTables[tableName])) {
+      return cachedTables[tableName] as T[];
+    }
+    return (getTableStorageCache(tableName) || []) as T[];
   }
 
-  // Si ya hay una lectura global (readAll) en curso, esperamos su resultado para evitar llamadas duplicadas
-  if (inFlightReadAllPromise) {
-    try {
-      await inFlightReadAllPromise;
-      if (cachedTables[tableName] !== undefined && Array.isArray(cachedTables[tableName])) {
-        return cachedTables[tableName] as T[];
-      }
-    } catch {}
+  if (inFlightTableFetches.has(tableName)) {
+    return inFlightTableFetches.get(tableName)!;
   }
 
   const fetchPromise = (async () => {
@@ -452,51 +549,14 @@ async function executeFetchTable<T = any>(tableName: string): Promise<T[]> {
 
       if (resp.ok) {
         const json = await safeParseResponse<T[]>(resp);
+        if (!json.success && typeof json.error === 'string' && json.error.toLowerCase().includes('no encontrada')) {
+          unavailableSheetTables.add(tableName);
+          return (cachedTables[tableName] || getTableStorageCache(tableName) || []) as T[];
+        }
         if (json.success && Array.isArray(json.data)) {
           let mergedData: any[] = mergeProtectedLocalMutations(tableName, json.data);
-          // Preservar pedidos activos locales en vuelo hacia Google Sheets (evitar sobrescritura con datos viejos)
-          if (tableName === 'pedidos_cabecera' && Array.isArray(cachedTables[tableName]) && cachedTables[tableName].length > 0) {
-            const mergedList: any[] = [];
-            const processedIds = new Set<string>();
-
-            // 1. Procesar filas remotas
-            mergedData.forEach((remoteRow: any) => {
-              const idStr = String(remoteRow.id_pedido);
-              processedIds.add(idStr);
-              const localRow = cachedTables[tableName].find((l: any) => String(l.id_pedido) === idStr);
-              if (localRow && localRow.estado_comanda !== 'cancelado' && localRow.estado_comanda !== 'entregado_cobrado') {
-                const parseItems = (raw: any): any[] => {
-                  if (Array.isArray(raw)) return raw;
-                  if (typeof raw === 'string') {
-                    try { return JSON.parse(raw); } catch { return []; }
-                  }
-                  return [];
-                };
-                const localItems = parseItems(localRow.items);
-                const remoteItems = parseItems(remoteRow.items);
-                // Si la versión local tiene más ítems recién agregados, preservar la versión local enriquecida
-                if (localItems.length > remoteItems.length) {
-                  mergedList.push({
-                    ...remoteRow,
-                    items: localRow.items,
-                    total: localRow.total || remoteRow.total,
-                    observaciones: localRow.observaciones || remoteRow.observaciones
-                  });
-                  return;
-                }
-              }
-              mergedList.push(remoteRow);
-            });
-
-            // 2. Preservar órdenes locales que todavía no llegaron a Google Sheets
-            cachedTables[tableName].forEach((localRow: any) => {
-              const idStr = String(localRow.id_pedido);
-              if (!processedIds.has(idStr) && localRow.estado_comanda !== 'cancelado' && localRow.estado_comanda !== 'entregado_cobrado') {
-                mergedList.unshift(localRow);
-              }
-            });
-
-            mergedData = mergedList;
+          if (tableName === 'pedidos_cabecera') {
+            mergedData = mergeActiveLocalPedidosCabecera(mergedData, cachedTables[tableName]);
           }
           cachedTables[tableName] = mergedData;
           lastFetchTimestamps[tableName] = now;
@@ -564,11 +624,13 @@ export async function sheetFetchTable<T = any>(tableName: string, forceFresh = f
 }
 
 /**
- * Pre-calienta la conexión con Google Sheets y descarga el estado global en segundo plano.
+ * Pre-calienta únicamente las tablas operativas livianas necesarias para el arranque rápido (~1s),
+ * evitando descargar decenas de miles de filas históricas de auditoría (pedido_operaciones / pedido_detalle).
  */
 export function preloadGoogleSheetsCache(): void {
   if (typeof window === 'undefined') return;
-  sheetFetchAllTables(false).catch(err => {
+  const fastStartupTables = ['pedidos_cabecera', 'cierres_caja', 'configuracion', 'categorias', 'promociones'];
+  Promise.allSettled(fastStartupTables.map(tbl => executeFetchTable(tbl))).catch(err => {
     console.warn('[GoogleSheetsClient] Pre-calentamiento silencioso:', err);
   });
 }
@@ -611,7 +673,7 @@ export async function sheetUpsertRow<T extends Record<string, any>>(tableName: s
     }
   }
 
-  if (isTestEnv()) {
+  if (isTestEnv() || unavailableSheetTables.has(tableName)) {
     return { operation: 'saved_locally' };
   }
 
@@ -630,7 +692,9 @@ export async function sheetUpsertRow<T extends Record<string, any>>(tableName: s
       });
 
       const json = await safeParseResponse(resp);
-      if (!json.success && json.error) {
+      if (!json.success && typeof json.error === 'string' && json.error.toLowerCase().includes('no encontrada')) {
+        unavailableSheetTables.add(tableName);
+      } else if (!json.success && json.error) {
         console.info(`[GoogleSheetsClient] Respuesta upsert en '${tableName}':`, json.error);
       }
       return json.result || { operation: 'saved' };

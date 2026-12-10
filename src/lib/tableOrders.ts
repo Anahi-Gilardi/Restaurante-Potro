@@ -149,11 +149,40 @@ export function getTableActiveInfo(mesa: Mesa, pedidos: readonly Pedido[]): Tabl
   const tableOrders = isUnidaHija
     ? []
     : pedidos.filter(p => doesOrderBelongToTable(p, mesa));
-  const hasOnlyInactiveOrders = tableOrders.length > 0 && activeOrders.length === 0;
 
-  const isOcupada = !isUnidaHija && !hasOnlyInactiveOrders && (
-    mesa.estado === 'ocupada' ||
-    activeOrders.length > 0
+  const parseTimestampMs = (val: unknown): number => {
+    if (!val) return 0;
+    const ms = val instanceof Date ? val.getTime() : new Date(String(val)).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  };
+
+  const mesaUpdatedMs = Math.max(
+    parseTimestampMs(mesa.updated_at),
+    parseTimestampMs(mesa.ocupada_desde)
+  );
+  const latestOrderMs = tableOrders.reduce((maxMs, p) => {
+    const ms = parseTimestampMs(p.fecha_hora);
+    return ms > maxMs ? ms : maxMs;
+  }, 0);
+
+  const MAX_SEATED_WITHOUT_ORDER_MS = 6 * 60 * 60 * 1000; // 6 horas (turno vigente)
+  const isSeatedRecentlyAfterLastOrder =
+    mesa.estado === 'ocupada' &&
+    mesaUpdatedMs > 0 &&
+    Date.now() - mesaUpdatedMs <= MAX_SEATED_WITHOUT_ORDER_MS &&
+    (latestOrderMs === 0 || mesaUpdatedMs > latestOrderMs + 5_000);
+
+  const isStaleOccupiedWithoutOrders =
+    mesa.estado === 'ocupada' &&
+    activeOrders.length === 0 &&
+    (
+      (mesaUpdatedMs > 0 && Date.now() - mesaUpdatedMs > MAX_SEATED_WITHOUT_ORDER_MS) ||
+      (tableOrders.length > 0 && !isSeatedRecentlyAfterLastOrder)
+    );
+
+  const isOcupada = !isUnidaHija && (
+    activeOrders.length > 0 ||
+    (mesa.estado === 'ocupada' && !isStaleOccupiedWithoutOrders)
   );
 
   const isReservada = !isUnidaHija && !isOcupada && !isInCuenta && mesa.estado === 'reservada';
@@ -191,5 +220,17 @@ export function getTableActiveInfo(mesa: Mesa, pedidos: readonly Pedido[]): Tabl
 
 export function isTableOccupied(mesa: Mesa, pedidos: readonly Pedido[]): boolean {
   return getTableActiveInfo(mesa, pedidos).isOcupada;
+}
+
+/**
+ * Identifica mesas cuyo campo crudo `estado === 'ocupada'` quedó huérfano de un turno o pedido ya cerrado,
+ * para sanearlas silenciosamente a `'libre'` y evitar parpadeos al ingresar al salón.
+ */
+export function findStaleOccupiedTables(mesas: readonly Mesa[], pedidos: readonly Pedido[]): Mesa[] {
+  return mesas.filter(m => {
+    if (m.estado !== 'ocupada') return false;
+    const info = getTableActiveInfo(m, pedidos);
+    return !info.isOcupada && !info.isInCuenta && info.activeOrders.length === 0;
+  });
 }
 

@@ -1,5 +1,5 @@
 import { getActiveSupabaseClient } from '../lib/supabaseClient';
-import { sheetUpsertRow, sheetBatchInsert } from '../lib/googleSheetsClient';
+import { sheetUpsertRow } from '../lib/googleSheetsClient';
 import { Pedido } from '../types';
 import { getArgentinaDateTimeString } from '../lib/argentinaDate';
 
@@ -76,7 +76,7 @@ export const orderTransactionService = {
         console.warn('[orderTransactionService.saveOrder] Google Sheets cabecera warning:', sheetErr);
       }),
       detalles.length > 0
-        ? sheetBatchInsert('pedido_detalle', detalles).catch((sheetErr) => {
+        ? Promise.allSettled(detalles.map(det => sheetUpsertRow('pedido_detalle', det))).catch((sheetErr) => {
             console.warn('[orderTransactionService.saveOrder] Google Sheets detalle warning:', sheetErr);
           })
         : Promise.resolve(),

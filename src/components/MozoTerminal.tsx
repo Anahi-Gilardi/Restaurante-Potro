@@ -33,10 +33,16 @@ import {
   UserCheck,
   Pencil,
   Lock,
-  Check
+  Check,
+  RefreshCw
 } from 'lucide-react';
 import { Mesa, Insumo, ProductoMenu, RecetaEscandallo, Pedido, PedidoItem, Usuario } from '../types';
-import { createMozoCartIdempotencyKey } from '../lib/mozoCartDraft';
+import {
+  createMozoCartIdempotencyKey,
+  readMozoCartDraft,
+  writeMozoCartDraft,
+  clearMozoCartDraft
+} from '../lib/mozoCartDraft';
 import { calculatePedidoTotal, resolvePedidoItemUnitPrice } from '../lib/orderPricing';
 import { promocionesService, Promocion } from '../services/promocionesService';
 import { pedidosService } from '../services/pedidosService';
@@ -356,6 +362,7 @@ interface MozoTerminalProps {
   usuarios?: Usuario[];
   isCajaOpen?: boolean;
   onGoToCaja?: () => void;
+  onRefreshSalon?: () => Promise<void> | void;
 }
 
 export default function MozoTerminal({
@@ -376,7 +383,8 @@ export default function MozoTerminal({
   onLiberarMesa,
   usuarios,
   isCajaOpen,
-  onGoToCaja
+  onGoToCaja,
+  onRefreshSalon
 }: MozoTerminalProps) {
   const { toast, toasts, removeToast } = useToast();
   const { categories } = useCategories();
@@ -820,9 +828,78 @@ export default function MozoTerminal({
   const [selectedWineMacro, setSelectedWineMacro] = useState<'tintas' | 'blancas' | 'champagne' | 'copas' | 'destilados' | 'todo'>('todo');
   const [selectedWineVarietal, setSelectedWineVarietal] = useState<string>('todo');
   
-  // Current order cart and per-item observations
+  // Current order cart and per-item observations (persisted as per-table draft so switching tables never mixes or loses items)
   const [cart, setCart] = useState<{ [id_producto: string]: number }>({});
   const [cartItemObservaciones, setCartItemObservaciones] = useState<{ [id_producto: string]: string }>({});
+  const [isRefreshingSalon, setIsRefreshingSalon] = useState(false);
+
+  const parseDraftObservaciones = (raw?: string): { [id_producto: string]: string } => {
+    if (!raw || !raw.trim().startsWith('{')) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return Object.entries(parsed).reduce<{ [k: string]: string }>((acc, [k, v]) => {
+          if (typeof v === 'string' && v.trim()) acc[k] = v;
+          return acc;
+        }, {});
+      }
+    } catch {}
+    return {};
+  };
+
+  const serializeDraftObservaciones = (obsMap: { [id_producto: string]: string }): string => {
+    const clean = Object.entries(obsMap).reduce<{ [k: string]: string }>((acc, [k, v]) => {
+      if (typeof v === 'string' && v.trim()) acc[k] = v;
+      return acc;
+    }, {});
+    return Object.keys(clean).length > 0 ? JSON.stringify(clean) : '';
+  };
+
+  const selectMesaWithDraft = (nextMesaId: number | null) => {
+    if (selectedMesaId !== null) {
+      writeMozoCartDraft(selectedMesaId, {
+        cart,
+        observaciones: serializeDraftObservaciones(cartItemObservaciones),
+        mozo: activeMozo
+      });
+    }
+    setSelectedMesaId(nextMesaId);
+    if (nextMesaId === null) {
+      setCart({});
+      setCartItemObservaciones({});
+      return;
+    }
+    const draft = readMozoCartDraft(nextMesaId);
+    setCart(draft?.cart ?? {});
+    setCartItemObservaciones(parseDraftObservaciones(draft?.observaciones));
+  };
+
+  const handleClearCurrentCart = () => {
+    setCart({});
+    setCartItemObservaciones({});
+    if (selectedMesaId !== null) {
+      clearMozoCartDraft(selectedMesaId);
+    }
+  };
+
+  React.useEffect(() => {
+    if (selectedMesaId === null) return;
+    writeMozoCartDraft(selectedMesaId, {
+      cart,
+      observaciones: serializeDraftObservaciones(cartItemObservaciones),
+      mozo: activeMozo
+    });
+  }, [selectedMesaId, cart, cartItemObservaciones, activeMozo]);
+
+  const handleManualRefreshSalon = async () => {
+    if (!onRefreshSalon || isRefreshingSalon) return;
+    setIsRefreshingSalon(true);
+    try {
+      await onRefreshSalon();
+    } finally {
+      setTimeout(() => setIsRefreshingSalon(false), 350);
+    }
+  };
 
   // Voice Command States
   const [isListening, setIsListening] = useState(false);
@@ -889,16 +966,16 @@ export default function MozoTerminal({
 
     // 1. If mesa is detected, set it as selected
     if (voiceResult.mesa !== null) {
-      if (voiceResult.mesa === 'delivery') {
-        setSelectedMesaId(999);
-      } else {
-        const targetMesa = mesas.find(m => parseInt(String(m.numero_mesa).replace(/\D+/g, ''), 10) === voiceResult.mesa || m.id_mesa === voiceResult.mesa);
-        if (targetMesa) {
-          setSelectedMesaId(targetMesa.id_mesa);
-        } else {
-          toast.error(`La Mesa ${voiceResult.mesa} no existe o no está activa.`);
-        }
-      }
+          if (voiceResult.mesa === 'delivery') {
+            selectMesaWithDraft(999);
+          } else {
+            const targetMesa = mesas.find(m => parseInt(String(m.numero_mesa).replace(/\D+/g, ''), 10) === voiceResult.mesa || m.id_mesa === voiceResult.mesa);
+            if (targetMesa) {
+              selectMesaWithDraft(targetMesa.id_mesa);
+            } else {
+              toast.error(`La Mesa ${voiceResult.mesa} no existe o no está activa.`);
+            }
+          }
     }
 
     // 2. Add items to cart
@@ -1415,24 +1492,40 @@ export default function MozoTerminal({
         observaciones: undefined,
       });
 
+      // Snapshot del carrito para restaurarlo automáticamente si la validación final o el envío rechazan el pedido
+      const previousCart = { ...cart };
+      const previousObservaciones = { ...cartItemObservaciones };
+      const targetMesaIdForDraft = selectedMesaId;
+
       // Limpiar de inmediato el carrito y observaciones para respuesta instantánea de la UI
       setCart({});
       setCartItemObservaciones({});
 
-      const accepted = await onCrearPedido({
-        id_mesa: selectedMesaId,
-        numero_mesa: tableOrderName,
-        mozo: assignedMozo,
-        estado_comanda: 'pendiente',
-        items,
-        observaciones: undefined,
-        comensales,
-        idempotency_key: createMozoCartIdempotencyKey(selectedMesaId),
-      });
+      try {
+        const accepted = await onCrearPedido({
+          id_mesa: selectedMesaId,
+          numero_mesa: tableOrderName,
+          mozo: assignedMozo,
+          estado_comanda: 'pendiente',
+          items,
+          observaciones: undefined,
+          comensales,
+          idempotency_key: createMozoCartIdempotencyKey(selectedMesaId),
+        });
 
-      if (accepted === false) return;
+        if (accepted === false) {
+          setCart(previousCart);
+          setCartItemObservaciones(previousObservaciones);
+          return;
+        }
 
-      addLog('pedido_creado', `Mozo ${assignedMozo} envió e imprimió comanda para ${tableOrderName} con ${items.length} platos.`);
+        clearMozoCartDraft(targetMesaIdForDraft);
+        addLog('pedido_creado', `Mozo ${assignedMozo} envió e imprimió comanda para ${tableOrderName} con ${items.length} platos.`);
+      } catch (sendErr) {
+        setCart(previousCart);
+        setCartItemObservaciones(previousObservaciones);
+        throw sendErr;
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'No se pudo enviar la comanda. El carrito permanece disponible.');
     } finally {
@@ -1606,9 +1699,22 @@ export default function MozoTerminal({
               <UtensilsCrossed className="w-4 h-4 text-[#C8956A] dark:text-[#C8956A]" />
               Distribución de Mesas
             </h3>
-            <span className="text-[10px] font-sans bg-[#8C6239] text-white px-2.5 py-0.5 rounded-lg font-black uppercase tracking-wider shadow-sm">
-              {occupiedCount} Ocupadas
-            </span>
+            <div className="flex items-center gap-1.5">
+              {onRefreshSalon && (
+                <button
+                  type="button"
+                  onClick={handleManualRefreshSalon}
+                  disabled={isRefreshingSalon}
+                  title="Sincronizar estado de mesas y comandas ahora"
+                  className="p-1.5 rounded-lg border border-[#C8956A]/35 bg-[#FAF7F0] dark:bg-[#251B12] hover:bg-[#8C6239]/15 text-[#8C6239] dark:text-[#E8C288] transition-all cursor-pointer shadow-2xs disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isRefreshingSalon ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+              <span className="text-[10px] font-sans bg-[#8C6239] text-white px-2.5 py-0.5 rounded-lg font-black uppercase tracking-wider shadow-sm">
+                {occupiedCount} Ocupadas
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-4 gap-2.5">
@@ -1628,6 +1734,12 @@ export default function MozoTerminal({
               const isUnidaHija = info.isUnidaHija;
               const isCombinada = info.isCombinada;
               const displayComensales = info.comensales;
+              const assignedMozoTile = info.activeOrders?.find(o => o.mozo)?.mozo || info.activeOrder?.mozo;
+              const hasReadyOrderTile = info.activeOrders?.some(o => o.estado_comanda === 'listo');
+              const draftForTile = isSelected
+                ? (Object.keys(cart).length > 0 ? cart : null)
+                : readMozoCartDraft(m.id_mesa)?.cart;
+              const hasUnsentDraft = Boolean(draftForTile && Object.keys(draftForTile).length > 0);
 
               // Determine visual theme according to exact state specs (El Patrón warm design system)
               let stateClasses = "border-stone-250 dark:border-[#C8956A]/10 bg-[#FAF7F0]/40 dark:bg-[#1A110B]/85 hover:bg-[#FAF7F0] dark:hover:bg-[#251B12]/80 text-stone-750 dark:text-stone-300 hover:border-[#C8956A]/30";
@@ -1661,11 +1773,10 @@ export default function MozoTerminal({
                   onClick={() => {
                     const targetId = m.estado === 'unida' && m.parent_id ? m.parent_id : m.id_mesa;
                     if (selectedMesaId === targetId) {
-                      setSelectedMesaId(null);
-                      setCart({});
+                      selectMesaWithDraft(null);
                       return;
                     }
-                    setSelectedMesaId(targetId);
+                    selectMesaWithDraft(targetId);
                     setIsUniting(false);
                     setTargetUniteMesaIds([]);
                     // Prepopulate comensales if occupied
@@ -1678,18 +1789,37 @@ export default function MozoTerminal({
                       onMozoChange(tableMozo);
                     }
                   }}
-                  className={`p-2.5 rounded-xl flex flex-col justify-between items-center transition-all aspect-square border cursor-pointer ${stateClasses}`}
+                  className={`relative p-2.5 rounded-xl flex flex-col justify-between items-center transition-all aspect-square border cursor-pointer ${stateClasses}`}
                 >
+                  {hasReadyOrderTile && (
+                    <span
+                      title="Pedido listo en cocina"
+                      className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white animate-pulse"
+                    />
+                  )}
+                  {!hasReadyOrderTile && hasUnsentDraft && (
+                    <span
+                      title="Borrador de comanda sin enviar"
+                      className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white"
+                    />
+                  )}
                   <span className={`text-xs font-black font-sans ${isSelected ? 'text-white' : 'text-[#8C6239] dark:text-stone-105'}`}>{formatTableDisplayTitle(m.numero_mesa)}</span>
                   {isOcupada ? (
-                    <div className="flex items-center gap-0.5 mt-2">
-                      <Users className={`w-3 h-3 ${isSelected ? 'text-white font-black' : 'text-[#9B2226] dark:text-red-400'}`} />
-                      <span className={`text-[10px] font-black ${isSelected ? 'text-white font-black' : 'text-[#9B2226] dark:text-red-400'}`}>{displayComensales}</span>
+                    <div className="flex flex-col items-center leading-tight mt-1">
+                      <div className="flex items-center gap-0.5">
+                        <Users className={`w-3 h-3 ${isSelected ? 'text-white font-black' : 'text-[#9B2226] dark:text-red-400'}`} />
+                        <span className={`text-[10px] font-black ${isSelected ? 'text-white font-black' : 'text-[#9B2226] dark:text-red-400'}`}>{displayComensales}</span>
+                      </div>
+                      {assignedMozoTile && (
+                        <span className={`text-[8px] font-black uppercase truncate max-w-[64px] mt-0.5 ${isSelected ? 'text-amber-200' : 'text-[#9B2226]/85 dark:text-red-300'}`}>
+                          {assignedMozoTile}
+                        </span>
+                      )}
                     </div>
                   ) : isInCuenta ? (
                     <span className={`text-[8px] uppercase tracking-wider font-black ${isSelected ? 'text-white font-black' : 'text-amber-700 dark:text-amber-400'}`}>En Cuenta</span>
                   ) : (
-                    <span className={`text-[8px] uppercase tracking-wider font-black ${isSelected ? 'text-white/80' : 'text-stone-600 dark:text-stone-400'}`}>{labelText}</span>
+                    <span className={`text-[8px] uppercase tracking-wider font-black ${isSelected ? 'text-white/80' : 'text-stone-600 dark:text-stone-400'}`}>{hasUnsentDraft && labelText === 'Libre' ? 'En Carga' : labelText}</span>
                   )}
                 </button>
               );
@@ -1705,8 +1835,7 @@ export default function MozoTerminal({
                     <button
                       type="button"
                       onClick={() => {
-                        setSelectedMesaId(null);
-                        setCart({});
+                        selectMesaWithDraft(null);
                       }}
                       className="text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 p-0.5 rounded transition-colors cursor-pointer"
                       title="Deseleccionar mesa"
@@ -2084,6 +2213,9 @@ export default function MozoTerminal({
                             const mesaId = selectedMesa.id_mesa;
                             const pedidoId = activePedidoDeMesa?.id_pedido;
                             setConfirmLiberarMesaId(null);
+                            clearMozoCartDraft(mesaId);
+                            setCart({});
+                            setCartItemObservaciones({});
                             if (onLiberarMesa) {
                               await onLiberarMesa(mesaId, pedidoId);
                               toast.success(`${formatTableDisplayTitle(selectedMesa.numero_mesa)} liberada y comanda cancelada.`);
@@ -2725,6 +2857,16 @@ export default function MozoTerminal({
               Nueva Comanda
             </h3>
             <div className="flex items-center gap-1.5">
+              {Object.keys(cart).length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearCurrentCart}
+                  title="Vaciar ítems actuales de la canasta"
+                  className="text-[10px] font-bold text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-300 px-2 py-0.5 rounded-lg border border-rose-200 dark:border-rose-800/50 transition-colors cursor-pointer"
+                >
+                  Vaciar
+                </button>
+              )}
               <span className="text-[10px] text-stone-500 dark:text-stone-400 font-sans">
                 Mozo: <strong className="text-[#8C6239] dark:text-[#C8956A] font-bold">{assignedTableMozo || activeMozo || 'Facundo'}</strong>
               </span>
