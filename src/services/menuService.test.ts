@@ -254,26 +254,66 @@ test('isBeverageProduct no clasifica como bebida platos de cocina que llevan vin
   );
 });
 
-test('deduplicateMenuProducts descarta bebidas legacy duplicadas y conserva overrides de stock y categoría en bebidas', async () => {
+test('deduplicateMenuProducts preserva las gaseosas reales de Supabase (prod_coca_cola_original, prod_coca_cola_zero, prod_fanta, prod_sprite) con todo su stock y descarta solo genéricos inactivos (prod_gaseosa, prod_agua)', async () => {
   const { deduplicateMenuProducts } = await import('./menuService');
 
-  const legacyAndOfficial: ProductoMenu[] = [
+  const supabaseRows: ProductoMenu[] = [
     {
-      id_producto: 'prod_beb_fernet',
-      nombre: 'Fernet Branca Estilo Patrón',
-      precio_venta: 4500,
+      id_producto: 'prod_gaseosa',
+      nombre: 'Gaseosa Línea Cola Fría',
+      precio_venta: 1200,
       categoria: 'Bebidas sin alcohol',
+      stock_actual: 0,
+      activo: false,
+      imagen: ''
+    },
+    {
+      id_producto: 'prod_coca_cola_original',
+      nombre: 'Coca-Cola Sabor Original 350 Cc',
+      precio_venta: 4000,
+      categoria: 'Bebidas sin alcohol',
+      subcategoria: 'Gaseosas',
+      stock_actual: 10,
+      stock_minimo: 12,
+      controla_stock: true,
+      tipo: 'bebida',
       activo: true,
       imagen: ''
     },
     {
-      id_producto: 'prod_sin__coca_cola_350cc',
-      nombre: 'Coca-Cola Original 350cc',
-      precio_venta: 3200,
+      id_producto: 'prod_coca_cola_zero',
+      nombre: 'Coca-Cola Sin Azúcar 350 Cc',
+      precio_venta: 4000,
       categoria: 'Bebidas sin alcohol',
       subcategoria: 'Gaseosas',
-      stock_actual: 24,
-      stock_minimo: 6,
+      stock_actual: 29,
+      stock_minimo: 12,
+      controla_stock: true,
+      tipo: 'bebida',
+      activo: true,
+      imagen: ''
+    },
+    {
+      id_producto: 'prod_fanta',
+      nombre: 'Fanta Naranja 350 Cc',
+      precio_venta: 4000,
+      categoria: 'Bebidas sin alcohol',
+      subcategoria: 'Gaseosas',
+      stock_actual: 43,
+      stock_minimo: 12,
+      controla_stock: true,
+      tipo: 'bebida',
+      activo: true,
+      imagen: ''
+    },
+    {
+      id_producto: 'prod_sprite',
+      nombre: 'Sprite Sabor Original 350 Cc',
+      precio_venta: 4000,
+      categoria: 'Bebidas sin alcohol',
+      subcategoria: 'Gaseosas',
+      stock_actual: 38,
+      stock_minimo: 12,
       controla_stock: true,
       tipo: 'bebida',
       activo: true,
@@ -281,11 +321,12 @@ test('deduplicateMenuProducts descarta bebidas legacy duplicadas y conserva over
     }
   ];
 
-  const deduped = deduplicateMenuProducts(legacyAndOfficial);
-  assert.equal(deduped.length, 1);
-  assert.equal(deduped[0].id_producto, 'prod_sin__coca_cola_350cc');
-  assert.equal(deduped[0].tipo, 'bebida');
-  assert.equal(deduped[0].stock_actual, 24);
+  const deduped = deduplicateMenuProducts(supabaseRows);
+  assert.equal(deduped.length, 4);
+  assert.equal(deduped.find(p => p.id_producto === 'prod_coca_cola_original')?.stock_actual, 10);
+  assert.equal(deduped.find(p => p.id_producto === 'prod_coca_cola_zero')?.stock_actual, 29);
+  assert.equal(deduped.find(p => p.id_producto === 'prod_fanta')?.stock_actual, 43);
+  assert.equal(deduped.find(p => p.id_producto === 'prod_sprite')?.stock_actual, 38);
 });
 
 

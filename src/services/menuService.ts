@@ -410,18 +410,24 @@ const OBSOLETE_BEVERAGES = new Set([
   'prod_gaseosa',
   'prod_agua_saborizada',
   'aguaconsingas',
-  'gaseosaslineacocacola',
-  // Semillas legacy reemplazadas por las 115 bebidas oficiales del catálogo (algunas mal cargadas como sin alcohol)
-  'prod_beb_aperol',
-  'prod_beb_fernet',
-  'prod_beb_gin',
-  'prod_beb_whisky',
-  'prod_coca_cola_original',
-  'prod_coca_cola_zero',
-  'prod_fanta',
-  'prod_sprite',
-  'prod_sprite_zero'
+  'gaseosaslineacocacola'
 ]);
+
+// Mapeo de equivalencias entre IDs del catálogo base offline y los IDs reales activos en Supabase,
+// para no inyectar duplicados con stock 0 cuando la bebida real ya viene con su stock desde Supabase.
+const INITIAL_BEVERAGE_EQUIVALENT_IDS: Record<string, string[]> = {
+  prod_sin__coca_cola_350cc: ['prod_coca_cola_original'],
+  prod_sin__coca_cero_350cc: ['prod_coca_cola_zero'],
+  prod_sin__fanta_naranja_350cc: ['prod_fanta'],
+  prod_sin__sprite_limon_350cc: ['prod_sprite', 'prod_sprite_zero'],
+  prod_sin__gaseosa_pomelo_350cc: ['prod_dup_1796693373805'],
+  prod_sin__saborizada_naranja_500cc: ['prod_beb_saborizada_naranja_500c_5687'],
+  prod_sin__saborizada_pomelo_500cc: ['prod_beb_agua_saborizada_6507'],
+  prod_sin__saborizada_manzana_500cc: ['prod_beb_agua_saborizada_manzana_1241'],
+  prod_sin__saborizada_limonada_500cc: ['prod_beb_saborizadas_limonada_500cc_4685'],
+  prod_sin__saborizada_pera_500cc: ['prod_beb_saborizada_de_pera_500cc_1371'],
+  prod_sin__gancia_sin_alcohol: ['prod_beb_gancia_sin_alcohol_9741']
+};
 
 export const deduplicateMenuProducts = (items: ProductoMenu[]): ProductoMenu[] => {
   const byKey = new Map<string, ProductoMenu>();
@@ -513,7 +519,8 @@ const mergeStockBeveragesIntoCatalog = (
   const combined: ProductoMenu[] = [...baseNormalized];
   const stockMap = getBeverageStockMap();
 
-  // 1. Incluir cualquier bebida o plato editado/creado localmente que aún no esté en la respuesta remota
+  // 1. Incluir únicamente productos creados/editados localmente que aún no figuren en la respuesta remota
+  // (evita que copias viejas del caché pisen el stock_actual fresco traído de Supabase)
   if (cachedRaw) {
     try {
       const parsedCache = JSON.parse(cachedRaw);
@@ -524,22 +531,38 @@ const mergeStockBeveragesIntoCatalog = (
           const lowerPid = pid.toLowerCase();
           if (deletedSet.has(pid) || deletedSet.has(lowerPid)) continue;
           const isCustomOrEdited = Boolean(stockMap[lowerPid]) || lowerPid.startsWith('prod_custom_') || lowerPid.startsWith('prod_dup_');
-          if (!isBeverageProduct(cachedItem) && !isCustomOrEdited) continue;
-          combined.push(normalizeProductoMenu(cachedItem));
+          if (!isCustomOrEdited) continue;
+          const cachedNormName = normalizeAlphanumeric(String(cachedItem.nombre || ''));
+          const alreadyInRemote = combined.some(
+            c =>
+              c.id_producto.toLowerCase() === lowerPid ||
+              (cachedNormName.length > 0 && normalizeAlphanumeric(c.nombre) === cachedNormName)
+          );
+          if (!alreadyInRemote) {
+            combined.push(normalizeProductoMenu(cachedItem));
+          }
         }
       }
     } catch {}
   }
 
-  // 2. Incluir las 115 bebidas oficiales de INITIAL_PRODUCTOS_MENU si alguna falta en la base remota
+  // 2. Incluir las bebidas oficiales de INITIAL_PRODUCTOS_MENU solo si no existen ya en la base remota
+  // (ni por ID directo, ni por nombre normalizado, ni por ID equivalente en Supabase)
   for (const initItem of INITIAL_PRODUCTOS_MENU) {
     if (!initItem || !isBeverageProduct(initItem)) continue;
     const pid = String(initItem.id_producto || '');
-    if (deletedSet.has(pid) || deletedSet.has(pid.toLowerCase())) continue;
+    const lowerPid = pid.toLowerCase();
+    if (deletedSet.has(pid) || deletedSet.has(lowerPid)) continue;
+    const equivalentRemoteIds = INITIAL_BEVERAGE_EQUIVALENT_IDS[lowerPid] || [];
     const exists = combined.some(
-      c =>
-        c.id_producto.toLowerCase() === pid.toLowerCase() ||
-        normalizeAlphanumeric(c.nombre) === normalizeAlphanumeric(initItem.nombre)
+      c => {
+        const cId = c.id_producto.toLowerCase();
+        return (
+          cId === lowerPid ||
+          equivalentRemoteIds.includes(cId) ||
+          normalizeAlphanumeric(c.nombre) === normalizeAlphanumeric(initItem.nombre)
+        );
+      }
     );
     if (!exists) {
       combined.push(normalizeProductoMenu(initItem as unknown as DbProductoMenu));
